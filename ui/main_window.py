@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 from PySide6.QtCore import QMimeData, QSettings, Qt, QTimer
 from PySide6.QtGui import (
     QAction,
@@ -22,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.background import BackgroundSettings, suggest_colours
 from core.image_io import IMAGE_EXTENSIONS, ImageLoadError, has_transparency, load_image
 from core.project import (
     Project,
@@ -31,10 +34,14 @@ from core.project import (
     load_project,
     save_project,
 )
+from core.prompts import BACKGROUND_COLOURS
+from core.steps import Steps, load_steps, save_steps
+from ui.background_panel import BackgroundPanel
 from ui.canvas import WHEEL_STEP, Canvas
 from ui.panels import ImageInfoPanel, ViewPanel
 from ui.project_dialog import ProjectDialog
 from ui.prompt_panel import PromptPanel
+from ui.session import ImageSession
 
 LAST_PROJECT = "last_project"
 SAVE_DELAY_MS = 500
@@ -53,6 +60,8 @@ class MainWindow(QMainWindow):
         self._settings = settings
         self._image_name: str | None = None
         self.project: Project | None = None
+        self._saved_steps: dict[str, Steps] = {}
+        self.session = ImageSession(self)
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(SAVE_DELAY_MS)
@@ -65,6 +74,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.canvas)
 
         self._file_menu = self.menuBar().addMenu("&File")
+        self._edit_menu = self.menuBar().addMenu("&Edit")
         self._project_menu = self.menuBar().addMenu("&Project")
         self._view_menu = self.menuBar().addMenu("&View")
         self._panels_menu = self.menuBar().addMenu("&Panels")
@@ -75,7 +85,11 @@ class MainWindow(QMainWindow):
         self.view_panel.fit_requested.connect(self.canvas.fit_to_view)
         self.view_panel.actual_size_requested.connect(self.canvas.show_actual_size)
         self.canvas.zoom_changed.connect(self.view_panel.show_zoom)
-        self.add_panel("View", self.view_panel)
+        self.view_dock = self.add_panel("View", self.view_panel)
+
+        self.background_panel = BackgroundPanel()
+        self.background_dock = self.add_panel("Remove background", self.background_panel)
+        self._connect_session()
 
         self.info_panel = ImageInfoPanel()
         self.add_panel("Image", self.info_panel)
@@ -86,7 +100,11 @@ class MainWindow(QMainWindow):
             "Gemini prompt", self.prompt_panel, Qt.DockWidgetArea.LeftDockWidgetArea
         )
 
+        self.resizeDocks(
+            [self.view_dock, self.background_dock], [230, 480], Qt.Orientation.Vertical
+        )
         self._update_title()
+        self._steps_changed()
         self.statusBar().showMessage(
             "Wheel to zoom. Hold the middle button, or Space and drag, to move around."
         )
@@ -105,6 +123,46 @@ class MainWindow(QMainWindow):
         self._panels_menu.addAction(dock.toggleViewAction())
         return dock
 
+    # --- Editing ---
+
+    def _connect_session(self) -> None:
+        session, panel = self.session, self.background_panel
+        panel.settings_changed.connect(self._background_changed)
+        panel.drag_ended.connect(session.end_merge)
+        panel.reset_requested.connect(session.reset)
+        panel.picking_changed.connect(self.canvas.set_picking)
+        self.canvas.image_clicked.connect(panel.image_clicked)
+        self.view_panel.original_toggled.connect(self._show_pixels)
+        session.steps_changed.connect(self._steps_changed)
+        session.result_ready.connect(self._show_pixels)
+        session.failed.connect(
+            lambda problem: self.statusBar().showMessage(
+                f"The preview couldn't be updated ({problem})."
+            )
+        )
+
+    def _background_changed(self, settings: BackgroundSettings, key: str) -> None:
+        self.session.change(
+            replace(self.session.steps, background=settings), key or None
+        )
+
+    def _steps_changed(self) -> None:
+        self.background_panel.show_settings(self.session.steps.background)
+        self._undo_action.setEnabled(self.session.can_undo)
+        self._redo_action.setEnabled(self.session.can_redo)
+        if self.project is None or self._image_name is None:
+            return
+        if self._saved_steps.get(self._image_name) != self.session.steps:
+            self._saved_steps[self._image_name] = self.session.steps
+            self._save_timer.start()
+
+    def _show_pixels(self) -> None:
+        """Show the result, or the original while comparing."""
+        original = self.view_panel.show_original.isChecked()
+        pixels = self.session.source if original else self.session.result
+        if pixels is not None:
+            self.canvas.update_image(pixels)
+
     # --- Projects ---
 
     def reopen_last_project(self) -> None:
@@ -120,16 +178,20 @@ class MainWindow(QMainWindow):
             return False
         try:
             project = load_project(folder)
+            saved_steps = load_steps(project)
         except ProjectError as error:
             QMessageBox.warning(self, "Couldn't open that project", str(error))
             return False
-        self._use_project(project)
+        self._use_project(project, saved_steps)
         return True
 
-    def _use_project(self, project: Project) -> None:
+    def _use_project(self, project: Project, saved_steps: dict[str, Steps]) -> None:
         self.project = project
+        self._saved_steps = saved_steps
         self._settings.setValue(LAST_PROJECT, project.folder.name)
         self._image_name = None
+        self.session.close_image()
+        self.background_panel.set_image(None)
         self.canvas.clear_image()
         self.info_panel.clear()
         self.prompt_panel.set_project(project)
@@ -141,7 +203,7 @@ class MainWindow(QMainWindow):
             return
         dialog = ProjectDialog(self._projects_root, parent=self)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.project:
-            self._use_project(dialog.project)
+            self._use_project(dialog.project, {})
 
     def _edit_project(self) -> None:
         if self.project is None:
@@ -163,7 +225,7 @@ class MainWindow(QMainWindow):
             self._open_project_menu.addAction("No projects yet").setEnabled(False)
 
     def _save_now(self) -> bool:
-        """Write any waiting prompt edits. Returns False if that failed."""
+        """Write any waiting edits. Returns False if that failed."""
         if self.project is None or not self._save_timer.isActive():
             return True
         self._save_timer.stop()
@@ -172,6 +234,7 @@ class MainWindow(QMainWindow):
     def _try_save(self) -> bool:
         try:
             save_project(self.project)
+            save_steps(self.project, self._saved_steps)
         except ProjectError as error:
             QMessageBox.warning(self, "Couldn't save", str(error))
             return False
@@ -179,6 +242,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._save_now()
+        self.session.shut_down()
         super().closeEvent(event)
 
     def _update_title(self) -> None:
@@ -201,9 +265,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Couldn't open that file", str(error))
             return False
         height, width = rgba.shape[:2]
-        self.canvas.set_image(rgba)
-        self.info_panel.show_image(path.name, width, height, has_transparency(rgba))
         self._image_name = path.name
+        self.view_panel.show_original.setChecked(False)
+        self.canvas.set_image(rgba)
+        self.background_panel.set_image(rgba)
+        self.session.open(
+            rgba, self._starting_steps(rgba), self._saved_steps.get(path.name)
+        )
+        self.info_panel.show_image(path.name, width, height, has_transparency(rgba))
         self._update_title()
         self.statusBar().showMessage(
             f"Opened {path.name} from {self.project.name}'s input folder."
@@ -213,7 +282,24 @@ class MainWindow(QMainWindow):
         )
         return True
 
+    def _starting_steps(self, rgba: np.ndarray) -> Steps:
+        """Remove the colour the prompt asked for, if this image has it."""
+        requested = BACKGROUND_COLOURS["magenta"]
+        if self.project is not None:
+            requested = BACKGROUND_COLOURS.get(self.project.prompts.background)
+        return Steps(BackgroundSettings(suggest_colours(rgba, requested)))
+
     def _build_actions(self) -> None:
+        self._undo_action = self._add_action(
+            self._edit_menu, "&Undo", QKeySequence("Ctrl+Z"), self.session.undo
+        )
+        self._redo_action = self._add_action(
+            self._edit_menu, "&Redo", QKeySequence("Ctrl+Y"), self.session.redo
+        )
+        self._redo_action.setShortcuts(
+            [QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")]
+        )
+
         self._add_action(
             self._file_menu, "&Open image...", QKeySequence("Ctrl+O"), self._choose_image
         )
@@ -242,6 +328,12 @@ class MainWindow(QMainWindow):
         )
         self._add_action(
             view, "&Actual size", QKeySequence("Ctrl+1"), self.canvas.show_actual_size
+        )
+        self._add_action(
+            view,
+            "Show &original",
+            QKeySequence("Ctrl+B"),
+            lambda: self.view_panel.show_original.toggle(),
         )
         zoom_in = self._add_action(
             view,

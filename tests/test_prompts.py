@@ -40,6 +40,13 @@ def test_tiles_do_not_ask_for_a_background(project: Project) -> None:
     assert "background" not in build_prompt(project, PromptType.TILE, "grass").lower()
 
 
+def test_transparent_background_can_be_requested(project: Project) -> None:
+    project.prompts.background = "transparent"
+    prompt = build_prompt(project, PromptType.ICON, "ring")
+    assert "real alpha channel" in prompt
+    assert "#" not in prompt
+
+
 def test_small_sizes_ask_for_bold_shapes(project: Project) -> None:
     project.asset_sizes["icon"] = (32, 32)
     for kind in (PromptType.ICON, PromptType.SHEET):

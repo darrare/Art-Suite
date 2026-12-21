@@ -79,6 +79,7 @@ class Canvas(QGraphicsView):
     """
 
     zoom_changed = Signal(float)
+    image_clicked = Signal(int, int)  # only while picking is on
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -91,6 +92,7 @@ class Canvas(QGraphicsView):
         self._background = CanvasBackground.CHECKERBOARD
         self._checker = _checkerboard()
         self._space_held = False
+        self._picking = False
         self._pan_button: Qt.MouseButton | None = None
         self._pan_from = QPoint()
         # Cursor position and the image point under it, kept while the wheel
@@ -126,6 +128,15 @@ class Canvas(QGraphicsView):
         self._item.setPixmap(array_to_pixmap(rgba))
         self._hint.hide()
         self.fit_to_view()
+
+    def update_image(self, rgba: np.ndarray) -> None:
+        """Show changed pixels without moving the view."""
+        self._item.setPixmap(array_to_pixmap(rgba))
+
+    def set_picking(self, picking: bool) -> None:
+        """Turn reporting of clicked image pixels on or off."""
+        self._picking = picking
+        self._update_cursor()
 
     def clear_image(self) -> None:
         """Go back to the empty view."""
@@ -229,6 +240,20 @@ class Canvas(QGraphicsView):
             self._update_cursor()
             event.accept()
             return
+        if (
+            self._picking
+            and self._pan_button is None
+            and button == Qt.MouseButton.LeftButton
+        ):
+            point = self._image_point(event.position())
+            if self.has_image() and self._item.boundingRect().contains(point):
+                size = self._item.pixmap().size()
+                self.image_clicked.emit(
+                    min(int(point.x()), size.width() - 1),
+                    min(int(point.y()), size.height() - 1),
+                )
+            event.accept()
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
@@ -292,6 +317,8 @@ class Canvas(QGraphicsView):
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
         elif self._space_held:
             self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
+        elif self._picking:
+            self.viewport().setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.viewport().unsetCursor()
 

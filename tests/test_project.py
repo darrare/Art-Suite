@@ -55,6 +55,12 @@ def test_all_settings_survive_save_and_load(project: Project) -> None:
     assert load_project(project.folder) == project
 
 
+def test_transparent_background_choice_is_saved(project: Project) -> None:
+    project.prompts.background = "transparent"
+    save_project(project)
+    assert load_project(project.folder) == project
+
+
 def test_missing_optional_settings_get_defaults(project: Project) -> None:
     path = project.folder / "project.json"
     path.write_text('{"name": "Old", "art_style": "pixel", "base_unit": 32}')

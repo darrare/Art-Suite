@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -29,6 +30,7 @@ class ViewPanel(QWidget):
     background_changed = Signal(CanvasBackground)
     fit_requested = Signal()
     actual_size_requested = Signal()
+    original_toggled = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -64,6 +66,13 @@ class ViewPanel(QWidget):
         row.addWidget(fit)
         row.addWidget(actual)
         layout.addLayout(row)
+
+        self.show_original = QCheckBox("Show original")
+        self.show_original.setToolTip(
+            "Compare with the image before any changes (Ctrl+B)."
+        )
+        self.show_original.toggled.connect(self.original_toggled)
+        layout.addWidget(self.show_original)
         layout.addStretch()
 
     def show_zoom(self, zoom: float) -> None:

@@ -12,7 +12,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from core.prompts import BACKGROUND_COLOURS, PromptType, Wording
+from core.prompts import BACKGROUND_CHOICES, BACKGROUND_COLOURS, PromptType, Wording
 
 PROJECT_FILE = "project.json"
 FILE_VERSION = 1
@@ -266,7 +266,7 @@ def _to_dict(project: Project) -> dict[str, Any]:
         "prompts": {
             "mood": prompts.mood,
             "background": prompts.background,
-            "background_colour": BACKGROUND_COLOURS[prompts.background],
+            "background_colour": BACKGROUND_COLOURS.get(prompts.background),
             "style": wording(prompts.style),
             "asset_types": {
                 kind: wording(value) for kind, value in prompts.asset_types.items()
@@ -295,7 +295,7 @@ def _from_dict(folder: Path, data: dict[str, Any]) -> Project:
     limit = palette.get("max_colours")
     prompts = data.get("prompts", {})
     background = prompts.get("background", "magenta")
-    if background not in BACKGROUND_COLOURS:
+    if background not in BACKGROUND_CHOICES:
         raise ValueError("unknown background colour")
     saved_types = prompts.get("asset_types", {})
     return Project(

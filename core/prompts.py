@@ -18,6 +18,8 @@ BACKGROUND_COLOURS: dict[str, str] = {
     "blue": "#0000FF",
     "cyan": "#00FFFF",
 }
+TRANSPARENT = "transparent"
+BACKGROUND_CHOICES: tuple[str, ...] = (*BACKGROUND_COLOURS, TRANSPARENT)
 
 
 class PromptType(Enum):
@@ -119,7 +121,7 @@ def suggest_type_text(project: Project, prompt_type: PromptType) -> str:
             "An empty rectangular frame for a game menu, perfectly straight and "
             "symmetrical, with its sides parallel to the image edges. All four "
             "corners match, and the sides between them are plain, even and equally "
-            "thick. The middle is empty and shows only the background colour, and "
+            "thick. The middle is empty and shows only the background, and "
             "there is a margin around the outside."
         ),
         PromptType.SPRITE: (
@@ -165,11 +167,17 @@ def build_prompt(project: Project, prompt_type: PromptType, subject: str) -> str
     ]
     if prompt_type is not PromptType.TILE:  # a tile has no background
         name = project.prompts.background
-        parts.append(
-            f"The background is one flat, solid {name} ({BACKGROUND_COLOURS[name]}), "
-            f"with no gradient, texture or pattern. No {name} appears anywhere in "
-            "the subject."
-        )
+        if name == TRANSPARENT:
+            parts.append(
+                "The background is fully transparent: a PNG with a real alpha "
+                "channel. Do not draw a checkerboard or any other backdrop."
+            )
+        else:
+            parts.append(
+                f"The background is one flat, solid {name} "
+                f"({BACKGROUND_COLOURS[name]}), with no gradient, texture or "
+                f"pattern. No {name} appears anywhere in the subject."
+            )
     parts.append(
         "No cast shadow, text, watermark or signature. Square image, 1024x1024."
     )

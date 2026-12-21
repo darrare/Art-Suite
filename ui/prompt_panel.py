@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from core.project import Project
 from core.prompts import (
-    BACKGROUND_COLOURS,
+    BACKGROUND_CHOICES,
     PromptType,
     Wording,
     build_prompt,
@@ -175,9 +175,10 @@ class PromptPanel(QScrollArea):
         self.background = QComboBox()
         self.background.setToolTip(
             "The plain colour Gemini is asked to put behind the subject, so it can "
-            "be removed later. Pick one that isn't in the subject."
+            "be removed later. Pick one that isn't in the subject. Transparent needs "
+            "no removal, but Gemini sometimes paints a fake checkerboard instead."
         )
-        for name in BACKGROUND_COLOURS:
+        for name in BACKGROUND_CHOICES:
             self.background.addItem(name.capitalize(), name)
         form.addRow("Background", self.background)
         body.addLayout(form)
@@ -235,7 +236,7 @@ class PromptPanel(QScrollArea):
         self.subject.setPlaceholderText(f"such as: {SUBJECT_HINTS[kind]}")
         self.background.blockSignals(True)
         self.background.setCurrentIndex(
-            list(BACKGROUND_COLOURS).index(project.prompts.background)
+            BACKGROUND_CHOICES.index(project.prompts.background)
         )
         self.background.blockSignals(False)
         self.background.setEnabled(kind is not PromptType.TILE)
