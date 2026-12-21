@@ -1,0 +1,214 @@
+# ArtSuite Build Phases
+
+Build in order, one phase at a time. Project-wide rules are in `CLAUDE.md`. No phase relies on a later one.
+
+Each phase lists what it needs from me before it starts, what "done" means, and what I should try by hand. A phase is done when its "Done when" list holds, `pytest` passes and `python main.py` launches cleanly. Then update the status below, tell me what to try, and commit if the project is under git.
+
+| Phase | Status |
+|---|---|
+| 1. Setup and app shell | Done |
+| 2. Projects and prompts | Not started |
+| 3. Background removal | Not started |
+| 4. Basic export | Not started |
+| 5. Resize and sharpen | Not started |
+| 6. 9-slice frames | Not started |
+| 7. Handoff package | Not started |
+| 8. Sheet slicer and batch processing | Not started |
+| 9. Seamless tiles | Not started |
+
+## Decisions that span phases
+
+**Saved steps.** Each asset stores its source image and the settings of every tool applied to it, saved with the project. The result is always recomputed from the untouched original. Undo, reset, re-export and batch processing all use these saved steps. Built in phase 3; later tools add their settings to the same record.
+
+**Processing order.** Tools always run in this order, whatever order I use them in:
+
+1. Background removal
+2. Straighten (frames)
+3. Trim
+4. Resize
+5. Sharpen
+6. Palette (pixel art), last so that sharpening can't introduce stray colours
+
+Tile seam blending (phase 9) runs before the final palette step for the same reason.
+
+**Manifest layout.** Designed once, in phase 4, with a version number and room for frame and tile data. After phase 7 a game may be reading it, so ask before changing it.
+
+## Phase 1: Setup and app shell
+
+- `venv`, `requirements.txt`, the folder layout from `CLAUDE.md`, and a first passing test
+- Offer to set up git, with a `.gitignore`, so each finished phase can be rolled back
+- App window with dockable tool panels
+- Open images from a menu or by drag-and-drop
+- Canvas: checkerboard with light and dark background options, cursor-centred wheel zoom, middle-click or space-drag pan
+
+Needs from you:
+- Python 3.11 or newer installed
+- One Gemini image of any kind
+
+Done when:
+- A 1024x1024 image opens both ways, and zooms and pans smoothly
+- A file that isn't a readable image shows a plain message instead of crashing
+
+Try by hand:
+- Drag an image in, zoom into a corner, pan around, and switch the background between checkerboard, light and dark
+
+## Phase 2: Projects and prompts
+
+- Create, open and edit projects, with presets such as "Pixel 16", "Pixel 32" and "Painted 64"
+- All settings listed under "Project settings" in `CLAUDE.md`, including the optional palette
+- Opening an image copies it into the project's `input/` folder; the original is never changed
+- Gemini prompt panel as described in `CLAUDE.md`: pick an asset type, type a subject, see the assembled prompt, edit the saved parts, restore the suggested wording, copy to clipboard
+- The requested background colour is saved for phase 3 to use
+
+Needs from you:
+- The name, art style and base unit of one real game project
+
+Done when:
+- Settings and edited prompt text persist after closing and reopening a project
+- Changing a setting offers new suggested wording without overwriting my edits
+
+Try by hand:
+- Create a project, reword the style text, copy a prompt into Gemini, then restart the app and check the wording is still there
+
+## Phase 3: Background removal
+
+- Click to sample the background, starting from the colour the prompt asked for
+- Sample more than one colour, for painted-on fake checkerboards
+- Tolerance, edge softening and colour spill removal
+- Choose between all matching pixels or only those connected to the border
+- Click an enclosed hole, such as the inside of a ring, to remove it as well
+- Saved steps, undo, reset and before/after view, built so later tools can share them
+
+Needs from you:
+- Gemini images with a flat background, a fake checkerboard, and an enclosed hole
+
+Done when:
+- A green or grey background can be removed while same-coloured details inside the sprite survive
+- A fake checkerboard can be removed
+- No visible fringe on edges over light or dark backgrounds
+- Tool settings persist after closing and reopening a project
+
+Try by hand:
+- Remove a background, check the edges over light and dark, then undo, redo and reset
+
+## Phase 4: Basic export
+
+- Name the asset with a type prefix, checked against the ID rules in `CLAUDE.md`
+- Save the PNG to `output/assets/` and write its entry in `ui_manifest.json`
+- Manifest layout as described in "Decisions that span phases"
+- Warn before replacing an asset that has the same ID
+
+Needs from you:
+- Nothing new
+
+Done when:
+- The saved PNG matches the canvas pixel for pixel, including transparency
+- Exporting or re-exporting one asset leaves every other file and manifest entry intact
+
+Try by hand:
+- Export two assets, change one and export it again, then open both PNGs
+
+## Phase 5: Resize and sharpen
+
+- Trim to visible content, then resize to the project's size for the chosen asset type, or a custom size
+- Keep aspect ratio, with padding and alignment (centre or bottom)
+- Smooth and pixel downscaling as described in `CLAUDE.md`, with grid size and offset adjustment for pixel art
+- Palette for pixel art: either a colour limit, or the project's fixed colours so that assets match each other
+- Sharpen with a strength slider
+- Preview at true in-game size beside the zoomed view
+
+Needs from you:
+- One pixel-style and one painted-style Gemini image, both meant to be icons
+
+Done when:
+- A 1024x1024 image becomes a clean 16x16 and a clean 64x64 asset
+- Pixel art output has only fully solid or fully clear pixels, and only palette colours when a fixed palette is set
+- Sharpening adds no halos around transparent edges
+
+Try by hand:
+- Make the same subject at 16 and at 64, and judge both in the true-size preview
+
+## Phase 6: 9-slice frames
+
+For panels, buttons and borders that must stretch without smearing wood grain or cracks.
+
+- Small rotate and straighten control, for frames that come out crooked
+- Four draggable, pixel-snapped guides, with a suggested starting position
+- Rail modes: stretch a clean 1px slice, or tile a clean segment
+- Optional transparent centre
+- Resizable stretch-test preview with wide, tall and square presets
+- Choose the output size, applying resize before margins are finalised
+- Write the margins and rail mode to the manifest
+
+Needs from you:
+- One or two Gemini frames, ideally one that is slightly crooked
+
+Done when:
+- Corners are never distorted at any preview size
+- The preview matches a real `NinePatchRect` render of the exported PNG and margins, made with the installed Godot 4.8, at the wide, tall and square presets. Godot's `--headless` mode doesn't draw, so this check opens a window briefly.
+
+Try by hand:
+- Drag the preview very wide and very tall, watching the corners and the wood grain
+
+## Phase 7: Handoff package
+
+- Generate `ASSETS.md` and `PROMPTS.md` as described in `CLAUDE.md`
+- Build the text per asset type, so phases 8 and 9 can extend it
+- Optional `StyleBoxTexture` `.tres` for frames
+- "Send to game" button: copy the package into the Godot project folder with correct `res://` paths, showing what will be overwritten first
+
+Needs from you:
+- A Godot 4.8 project to test with; a blank one is fine
+
+Done when:
+- A fresh Claude session, given only the package, can add an icon and a stretchable panel to a Godot 4.8 scene correctly
+- Sending to a game never touches that project's own `CLAUDE.md`
+
+Try by hand:
+- Send the package to the test project, paste a prompt from `PROMPTS.md` into a new Claude session there, and run the scene
+
+## Phase 8: Sheet slicer and batch processing
+
+- Grid overlay (default 4x4) with adjustable rows, columns, offset and cell inset
+- Run each cell through background removal, resize and sharpen
+- Name cells from a pasted list of asset IDs
+- Apply one asset's saved steps to many images at once
+- Skip empty cells; warn about duplicate IDs or count mismatches before writing
+- Update the manifest, `ASSETS.md` and `PROMPTS.md` for everything exported
+
+Needs from you:
+- A 4x4 sheet of icons from Gemini, and a name for each icon
+
+Done when:
+- A 1024x1024 4x4 sheet exports 16 named, centred icons in one action
+- All 16 appear in the manifest and `ASSETS.md`, and earlier assets are still there
+
+Try by hand:
+- Slice a sheet, then try again with one name missing and with one name used twice
+
+## Phase 9: Seamless tiles
+
+- Select a source region, then resize to the project's tile size
+- Offset and blend the seams, with strength control
+- Live 3x3 preview
+- Add tile guidance to `ASSETS.md` and `PROMPTS.md`, including which Godot node to use
+
+Needs from you:
+- One or two Gemini textures, such as grass or stone
+
+Done when:
+- No seam line is visible in the 3x3 preview
+- The average colour jump across the seam is no larger than between neighbouring pixels inside the tile
+- Pixel art tiles still use only palette colours after blending
+
+Try by hand:
+- Compare the 3x3 preview at true size with blending off and on
+
+## Ideas for later
+
+Not planned. Ask before building any of these.
+
+- Colour adjustment and matching one asset's colours to another
+- Outlines and drop shadows
+- Manual pixel touch-up (eraser, pencil)
+- Character animation sheets with frame alignment and playback
