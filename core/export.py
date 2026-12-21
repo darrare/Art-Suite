@@ -31,6 +31,7 @@ import json
 import os
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -76,6 +77,21 @@ class TileData:
     """How a tile repeats."""
 
     seamless: bool
+
+
+@dataclass(frozen=True)
+class OutputItem:
+    """One asset in the output folder.
+
+    ``size`` is None if its picture is missing. ``is_listed`` is False for a
+    picture that the manifest doesn't mention.
+    """
+
+    asset_id: str
+    path: Path
+    asset_type: str | None
+    size: tuple[int, int] | None
+    is_listed: bool
 
 
 def _snake_case(text: str) -> str:
@@ -142,6 +158,65 @@ def asset_exists(project: Project, asset_id: str) -> bool:
         asset_id in load_manifest(project)["assets"]
         or asset_path(project, asset_id).exists()
     )
+
+
+def list_output(project: Project) -> list[OutputItem]:
+    """Everything in the output, including files and entries that don't match up.
+
+    Raises:
+        ProjectError: if the manifest is damaged.
+    """
+    entries = load_manifest(project)["assets"]
+    folder = project.output_folder / "assets"
+    on_disk = {path.stem for path in folder.glob("*.png")} if folder.is_dir() else set()
+    items = []
+    for asset_id in sorted(set(entries) | on_disk):
+        path = asset_path(project, asset_id)
+        size = None
+        if asset_id in on_disk:
+            try:
+                with Image.open(path) as picture:
+                    size = picture.size
+            except (OSError, ValueError, SyntaxError):
+                pass  # unreadable counts as missing
+        entry = entries.get(asset_id)
+        kind = entry.get("type") if entry else None
+        items.append(OutputItem(asset_id, path, kind, size, entry is not None))
+    return items
+
+
+def remove_assets(
+    project: Project, asset_ids: list[str], discard: Callable[[Path], bool]
+) -> list[str]:
+    """Take assets out of the output and return the IDs that were removed.
+
+    ``discard`` gets rid of one file and says whether it worked. An asset whose
+    file can't be removed keeps its manifest entry.
+
+    Raises:
+        ProjectError: if the manifest can't be read or written.
+    """
+    manifest = load_manifest(project)
+    removed = []
+    for asset_id in asset_ids:
+        path = asset_path(project, asset_id)
+        if not path.exists() or discard(path):
+            removed.append(asset_id)
+            manifest["assets"].pop(asset_id, None)
+    target = project.output_folder / MANIFEST_FILE
+    if removed and target.exists():
+        part = target.with_suffix(".json.tmp")
+        try:
+            part.write_text(
+                json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(part, target)
+        except OSError as error:
+            raise ProjectError(
+                f"The list of assets couldn't be updated: {error.strerror}."
+            ) from error
+    return removed
 
 
 def export_asset(

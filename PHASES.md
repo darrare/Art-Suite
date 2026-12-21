@@ -138,6 +138,8 @@ Try by hand:
 - Apply one image's saved steps to many images at once
 - Skip empty cells; warn before writing if artwork crosses a grid line or an asset would be replaced
 - Coloured border of adjustable thickness around the subject
+- Remember the settings last used to save each asset type, and start new images from them
+- Review the output as thumbnails, delete unwanted assets, and offer to remove an image's older version when it is saved under different names
 
 Needs from you:
 - A sheet of icons from Gemini

@@ -9,7 +9,17 @@ from core.outline import OutlineSettings
 from core.project import PRESETS, Project, ProjectError, create_project
 from core.resize import OutputSpec, ResizeSettings
 from core.sheet import SheetSettings
-from core.steps import History, ImageRecord, Steps, load_records, output_spec, save_records
+from core.steps import (
+    History,
+    ImageRecord,
+    Steps,
+    Work,
+    load_work,
+    output_spec,
+    save_work,
+    start_from,
+    usual_from,
+)
 
 
 def steps(tolerance: int) -> Steps:
@@ -22,7 +32,7 @@ def project(tmp_path: Path) -> Project:
 
 
 def test_steps_survive_save_and_load(project: Project) -> None:
-    assert load_records(project) == {}
+    assert load_work(project) == Work()
     images = {
         "ring.png": ImageRecord(
             Steps(
@@ -36,11 +46,13 @@ def test_steps_survive_save_and_load(project: Project) -> None:
             "sprite",
             "Gold ring",
             ("sprite_gold_ring_01", "sprite_gold_ring_02"),
+            touched=True,
         ),
         "plain é.jpg": ImageRecord(),
     }
-    save_records(project, images)
-    assert load_records(project) == images
+    work = Work(images, {"frame": Steps(outline=OutlineSettings(1))}, "frame")
+    save_work(project, work)
+    assert load_work(project) == work
 
 
 @pytest.mark.parametrize(
@@ -60,7 +72,7 @@ def test_damaged_file_is_reported_and_kept(project: Project, content: str) -> No
     path = project.folder / "steps.json"
     path.write_text(content)
     with pytest.raises(ProjectError, match="damaged"):
-        load_records(project)
+        load_work(project)
     assert path.read_text() == content
 
 
@@ -71,7 +83,7 @@ def test_images_saved_before_resizing_existed_stay_full_size(
         '{"version": 1, "images": {"a.png": {"background": {}, '
         '"asset": {"type": "icon", "name": "a", "exported_id": "icon_a"}}}}'
     )
-    record = load_records(project)["a.png"]
+    record = load_work(project).images["a.png"]
     assert not record.steps.resize.enabled and not record.steps.sheet.enabled
     assert record.exported_ids == ("icon_a",)
 
@@ -108,3 +120,34 @@ def test_one_slider_drag_is_one_undo() -> None:
     assert history.current == steps(4)
     history.undo()
     assert history.current == steps(1)
+
+
+def test_usual_settings_carry_over_without_image_specific_parts() -> None:
+    steps = Steps(
+        BackgroundSettings(("#FF00FF",), tolerance=30, holes=((1, 2),)),
+        SheetSettings(True, 4, 4, 7, 8, inset=16),
+        ResizeSettings(True, trim=False, sharpen=50, block=9.0, shift_x=5),
+        OutlineSettings(1),
+    )
+    usual = usual_from(steps)
+    sheet = start_from(usual, ("#FA00FA",), (8, 6))
+    assert sheet.background == BackgroundSettings(("#FA00FA",), tolerance=30)
+    assert sheet.sheet == SheetSettings(True, 8, 6, 0, 0, 16)
+    assert sheet.resize == ResizeSettings(True, trim=False, sharpen=50)
+    assert sheet.outline == OutlineSettings(1)
+    single = start_from(usual, (), None)
+    assert not single.sheet.enabled and single.sheet.inset == 16
+    assert single.background.colours == ()
+
+
+def test_usual_settings_are_learned_from_older_projects(project: Project) -> None:
+    (project.folder / "steps.json").write_text(
+        '{"version": 1, "images": {'
+        '"a.png": {"resize": {"enabled": true, "sharpen": 50}, '
+        '"asset": {"type": "icon", "exported_ids": ["icon_a"]}}, '
+        '"b.png": {"resize": {"enabled": true, "sharpen": 9}, '
+        '"asset": {"type": "tile"}}}}'
+    )
+    work = load_work(project)
+    assert list(work.usual) == ["icon"] and work.usual["icon"].resize.sharpen == 50
+    assert work.images["a.png"].touched

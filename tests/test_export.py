@@ -14,8 +14,10 @@ from core.export import (
     asset_path,
     export_asset,
     export_assets,
+    list_output,
     load_manifest,
     make_asset_id,
+    remove_assets,
     suggest_name,
 )
 from core.image_io import load_image
@@ -154,6 +156,36 @@ def test_a_bad_batch_saves_nothing(project: Project) -> None:
         with pytest.raises(ProjectError):
             export_assets(project, "icon", batch)
     assert not list(project.output_folder.rglob("*.png*"))
+
+
+def delete(path: Path) -> bool:
+    path.unlink()
+    return True
+
+
+def test_output_lists_mismatches(project: Project) -> None:
+    assert list_output(project) == []
+    export_assets(project, "icon", [("icon_a", picture(1)), ("icon_b", picture(2))])
+    asset_path(project, "icon_b").rename(asset_path(project, "icon_loose"))
+    found = {item.asset_id: item for item in list_output(project)}
+    assert found["icon_a"].size == (7, 5) and found["icon_a"].is_listed
+    assert found["icon_b"].size is None and found["icon_b"].asset_type == "icon"
+    assert not found["icon_loose"].is_listed and found["icon_loose"].size == (7, 5)
+
+
+def test_removing_assets(project: Project) -> None:
+    names = ("icon_a", "icon_b", "icon_c")
+    export_assets(project, "icon", [(name, picture(1)) for name in names])
+    assert remove_assets(project, ["icon_a"], delete) == ["icon_a"]
+    assert [item.asset_id for item in list_output(project)] == ["icon_b", "icon_c"]
+    assert list(load_manifest(project)["assets"]) == ["icon_b", "icon_c"]
+    # A file that can't be deleted stays listed.
+    assert remove_assets(project, ["icon_b"], lambda path: False) == []
+    assert "icon_b" in load_manifest(project)["assets"]
+    # A missing file only needs its entry removed.
+    asset_path(project, "icon_c").unlink()
+    assert remove_assets(project, ["icon_c"], delete) == ["icon_c"]
+    assert list(load_manifest(project)["assets"]) == ["icon_b"]
 
 
 def test_wrong_ids_are_refused(project: Project) -> None:

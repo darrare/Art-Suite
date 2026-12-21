@@ -28,7 +28,13 @@ from PySide6.QtWidgets import (
 )
 
 from core.background import BackgroundSettings, suggest_colours
-from core.export import asset_exists, export_assets, make_asset_id, suggest_name
+from core.export import (
+    asset_exists,
+    export_assets,
+    make_asset_id,
+    remove_assets,
+    suggest_name,
+)
 from core.image_io import (
     IMAGE_EXTENSIONS,
     ImageLoadError,
@@ -50,18 +56,22 @@ from core.sheet import Piece, SheetSettings, cell_boxes, guess_grid
 from core.steps import (
     ImageRecord,
     Steps,
+    Work,
     apply_steps,
-    load_records,
+    load_work,
     output_spec,
     piece_ids,
-    save_records,
+    save_work,
+    start_from,
     steps_for_another,
+    usual_from,
 )
 from ui.background_panel import BackgroundPanel
 from ui.batch_dialog import BatchDialog
 from ui.canvas import WHEEL_STEP, Canvas, CellMark
 from ui.export_panel import ExportPanel
 from ui.image_strip import ImageStrip
+from ui.output_dialog import OutputDialog, move_to_recycle_bin
 from ui.panels import CUT, FINISHED, ORIGINAL, ImageInfoPanel, ViewPanel
 from ui.project_dialog import ProjectDialog
 from ui.prompt_panel import PromptPanel
@@ -90,7 +100,7 @@ class MainWindow(QMainWindow):
         self._settings = settings
         self._image_name: str | None = None
         self.project: Project | None = None
-        self._records: dict[str, ImageRecord] = {}
+        self._work = Work()
         self.session = ImageSession(self)
         self._unsaved = False
         self._save_timer = QTimer(self)
@@ -130,6 +140,7 @@ class MainWindow(QMainWindow):
         self.export_panel = ExportPanel()
         self.export_panel.details_changed.connect(self._asset_details_changed)
         self.export_panel.export_requested.connect(self._export)
+        self.export_panel.review_requested.connect(self._review_output)
         export_dock = self.add_panel("Save", self.export_panel)
         self.setTabPosition(
             Qt.DockWidgetArea.RightDockWidgetArea, QTabWidget.TabPosition.North
@@ -320,17 +331,24 @@ class MainWindow(QMainWindow):
         if self.project is None or self._image_name is None:
             return
         record = self._record()
-        if record.steps != self.session.steps or self._image_name not in self._records:
-            self._update_record(replace(record, steps=self.session.steps))
+        if record.steps != self.session.steps or self._image_name not in self._work.images:
+            touched = record.touched or self.session.steps != self.session.start
+            self._update_record(
+                replace(record, steps=self.session.steps, touched=touched)
+            )
 
     def _record(self) -> ImageRecord:
         """What is remembered about the open image, or a fresh start."""
-        name = self._image_name or ""
-        return self._records.get(name) or ImageRecord(asset_name=suggest_name(name))
+        return self._record_for(self._image_name or "")
+
+    def _record_for(self, name: str) -> ImageRecord:
+        return self._work.images.get(name) or ImageRecord(
+            asset_type=self._work.last_type, asset_name=suggest_name(name)
+        )
 
     def _update_record(self, record: ImageRecord) -> None:
         if self.project is not None and self._image_name is not None:
-            self._records[self._image_name] = record
+            self._work.images[self._image_name] = record
             self._save_soon()
 
     def _result_ready(self) -> None:
@@ -352,9 +370,13 @@ class MainWindow(QMainWindow):
     # --- Saving assets ---
 
     def _asset_details_changed(self, asset_type: str, name: str) -> None:
-        self._update_record(
-            replace(self._record(), asset_type=asset_type, asset_name=name)
-        )
+        before = self._record()
+        self._update_record(replace(before, asset_type=asset_type, asset_name=name))
+        source = self.session.source
+        if asset_type != before.asset_type and not before.touched and source is not None:
+            # Nothing has been set by hand, so use what suits the new type.
+            start = self._starting_steps(source, asset_type)
+            self.session.open(source, start, None, self._spec())
         self.session.set_spec(self._spec())
         self._steps_changed()  # so both panels show the same type
 
@@ -367,21 +389,24 @@ class MainWindow(QMainWindow):
         saved = self._save_assets(self._image_name, self.session.final_pieces())
         if not saved:
             return
+        steps, asset_type = self.session.steps, self._record().asset_type
+        if steps.sheet.enabled or not self._is_sheet:  # not a sheet saved whole
+            self._work.usual[asset_type] = usual_from(steps)
+            self._work.last_type = asset_type
         self._refresh_images()
         if len(saved) == 1:
             text = f"Saved {saved[0]}.png"
         else:
             text = f"Saved {len(saved)} assets, {saved[0]} to {saved[-1]},"
         self.export_panel.show_message(
-            f"{text} in the project's output\\assets folder."
+            f"{text} in the project's output\\assets folder. New images will start "
+            "with the same settings."
         )
         self.statusBar().showMessage(f"{text.rstrip(',')}.", 8000)
 
     def _save_assets(self, image_name: str, pieces: list[Piece]) -> list[str]:
         """Save one image's assets. Returns their IDs, or nothing if cancelled."""
-        record = self._records.get(image_name) or ImageRecord(
-            asset_name=suggest_name(image_name)
-        )
+        record = self._record_for(image_name)
         try:
             base = make_asset_id(record.asset_type, record.asset_name)
             assets = piece_ids(base, pieces)
@@ -397,12 +422,72 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Couldn't save the asset", str(error))
             return []
         # An ID belongs to the image that saved it last.
-        for name, other in self._records.items():
+        for name, other in self._work.images.items():
             kept = tuple(i for i in other.exported_ids if i not in ids)
-            self._records[name] = replace(other, exported_ids=kept)
-        self._records[image_name] = replace(record, exported_ids=tuple(ids))
+            self._work.images[name] = replace(other, exported_ids=kept)
+        self._work.images[image_name] = replace(
+            record, exported_ids=tuple(ids), touched=True
+        )
         self._save_soon()
+        self._offer_cleanup(
+            image_name, [i for i in record.exported_ids if i not in ids]
+        )
         return ids
+
+    def _offer_cleanup(self, image_name: str, older: list[str]) -> None:
+        """Offer to delete what an image was saved as before, such as a whole sheet."""
+        older = [i for i in older if asset_exists(self.project, i)]
+        if not older:
+            return
+        names = older[0] if len(older) == 1 else f"{older[0]} to {older[-1]}"
+        answer = QMessageBox.question(
+            self,
+            "Delete the older version?",
+            f"{image_name} was saved earlier under a different name: {names} "
+            f"({len(older)} asset{'' if len(older) == 1 else 's'}).\n\n"
+            "Delete the older version from the output? It goes to the Recycle Bin. "
+            "Choose No if you want both.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            remove_assets(self.project, older, move_to_recycle_bin)
+        except ProjectError as error:
+            QMessageBox.warning(self, "Couldn't delete", str(error))
+
+    def _review_output(self) -> None:
+        if self.project is None:
+            self.statusBar().showMessage("Open a project first.", 8000)
+            return
+        try:
+            dialog = OutputDialog(self.project, self)
+        except ProjectError as error:
+            QMessageBox.warning(self, "Couldn't open the output", str(error))
+            return
+        dialog.exec()
+        if dialog.removed:
+            for name, record in self._work.images.items():
+                kept = tuple(i for i in record.exported_ids if i not in dialog.removed)
+                self._work.images[name] = replace(record, exported_ids=kept)
+            self._save_soon()
+            self._refresh_images()
+
+    def _use_usual_settings(self) -> None:
+        source = self.session.source
+        if source is not None:
+            self.session.change(
+                self._starting_steps(source, self._record().asset_type)
+            )
+
+    def _forget_usual_settings(self) -> None:
+        self._work.usual.clear()
+        if self.project is not None:
+            self._save_soon()
+        self.statusBar().showMessage(
+            "New images will start with ArtSuite's own settings again.", 8000
+        )
 
     def _may_save(self, image_name: str, existing: list[str], cut: list[str]) -> bool:
         """Ask before replacing assets or saving images that look cut off."""
@@ -410,7 +495,7 @@ class MainWindow(QMainWindow):
         if existing:
             owners = {
                 name
-                for name, record in self._records.items()
+                for name, record in self._work.images.items()
                 if set(record.exported_ids) & set(existing)
             }
             if len(existing) == 1:
@@ -475,10 +560,13 @@ class MainWindow(QMainWindow):
             except ImageLoadError:
                 problems.append(name)
                 continue
-            old = self._records.get(name) or ImageRecord(asset_name=suggest_name(name))
-            colours = self._starting_steps(rgba).background.colours
-            adapted = steps_for_another(steps, colours)
-            self._records[name] = replace(old, steps=adapted, asset_type=asset_type)
+            adapted = steps_for_another(steps, self._found_colours(rgba))
+            self._work.images[name] = replace(
+                self._record_for(name),
+                steps=adapted,
+                asset_type=asset_type,
+                touched=True,
+            )
             self._save_soon()
             done += 1
             if save_too:
@@ -511,16 +599,16 @@ class MainWindow(QMainWindow):
             return False
         try:
             project = load_project(folder)
-            records = load_records(project)
+            work = load_work(project)
         except ProjectError as error:
             QMessageBox.warning(self, "Couldn't open that project", str(error))
             return False
-        self._use_project(project, records)
+        self._use_project(project, work)
         return True
 
-    def _use_project(self, project: Project, records: dict[str, ImageRecord]) -> None:
+    def _use_project(self, project: Project, work: Work) -> None:
         self.project = project
-        self._records = records
+        self._work = work
         self._settings.setValue(LAST_PROJECT, project.folder.name)
         self._image_name = None
         self.session.close_image()
@@ -542,7 +630,7 @@ class MainWindow(QMainWindow):
             return
         dialog = ProjectDialog(self._projects_root, parent=self)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.project:
-            self._use_project(dialog.project, {})
+            self._use_project(dialog.project, Work())
 
     def _edit_project(self) -> None:
         if self.project is None:
@@ -579,7 +667,7 @@ class MainWindow(QMainWindow):
     def _try_save(self) -> bool:
         try:
             save_project(self.project)
-            save_records(self.project, self._records)
+            save_work(self.project, self._work)
         except ProjectError as error:
             QMessageBox.warning(self, "Couldn't save", str(error))
             return False
@@ -616,22 +704,14 @@ class MainWindow(QMainWindow):
             self.view_panel.toggle_original()
         self.canvas.set_image(rgba)
         self.background_panel.set_image(rgba)
-        saved = self._records.get(path.name)
         record = self._record()
         self.export_panel.show_asset(
             self.project, (width, height), record.asset_type, record.asset_name
         )
-        start = self._starting_steps(rgba)
-        grid = guess_grid(rgba, start.background)
-        self._is_sheet = grid is not None
-        if grid is not None:
-            sheet = SheetSettings(self.project is not None, *grid)
-            start = replace(start, sheet=sheet)
-        if self.project is not None:
-            start = replace(start, resize=self._starting_resize())
+        start = self._starting_steps(rgba, record.asset_type)
         self.resize_panel.set_active(True)
         self.sheet_panel.setEnabled(True)
-        self.session.open(rgba, start, saved.steps if saved else None, self._spec())
+        self.session.open(rgba, start, record.steps if record.touched else None, self._spec())
         self._refresh_images()
         self.info_panel.show_image(path.name, width, height, has_transparency(rgba))
         self._update_title()
@@ -655,7 +735,7 @@ class MainWindow(QMainWindow):
         self.image_strip.show_images(list_images(self.project.input_folder))
         exported = {
             name: record.exported_ids
-            for name, record in self._records.items()
+            for name, record in self._work.images.items()
             if record.exported_ids
         }
         self.image_strip.mark(self._image_name, exported)
@@ -667,15 +747,29 @@ class MainWindow(QMainWindow):
             self._refresh_images()
 
     def _starting_resize(self) -> ResizeSettings:
+        usual = self._work.usual.get(self._record().asset_type)
+        if usual is not None and usual.resize.enabled:
+            return usual.resize
         sharpening = 0 if self._spec().pixel_art else PAINTED_SHARPEN
         return ResizeSettings(True, sharpen=sharpening)
 
-    def _starting_steps(self, rgba: np.ndarray) -> Steps:
-        """Remove the colour the prompt asked for, if this image has it."""
+    def _starting_steps(self, rgba: np.ndarray, asset_type: str) -> Steps:
+        """The project's usual steps for this type, fitted to what is in the image."""
+        colours = self._found_colours(rgba)
+        grid = guess_grid(rgba, BackgroundSettings(colours))
+        self._is_sheet = grid is not None
+        if self.project is None:
+            sheet = SheetSettings(False, *(grid or (4, 4)))
+            return Steps(BackgroundSettings(colours), sheet)
+        usual = self._work.usual.get(asset_type)
+        return start_from(usual or Steps(resize=self._starting_resize()), colours, grid)
+
+    def _found_colours(self, rgba: np.ndarray) -> tuple[str, ...]:
+        """The background colour the prompt asked for, if this image has it."""
         requested = BACKGROUND_COLOURS["magenta"]
         if self.project is not None:
             requested = BACKGROUND_COLOURS.get(self.project.prompts.background)
-        return Steps(BackgroundSettings(suggest_colours(rgba, requested)))
+        return suggest_colours(rgba, requested)
 
     def _toggle_original(self) -> None:
         """Switch between the original and the current view."""
@@ -693,10 +787,29 @@ class MainWindow(QMainWindow):
         )
 
         self._add_action(
+            self._edit_menu,
+            "Use my usual &settings on this image",
+            QKeySequence("Ctrl+U"),
+            self._use_usual_settings,
+        )
+        self._add_action(
+            self._edit_menu,
+            "&Forget my usual settings",
+            QKeySequence(),
+            self._forget_usual_settings,
+        )
+
+        self._add_action(
             self._file_menu, "&Open image...", QKeySequence("Ctrl+O"), self._choose_image
         )
         self._add_action(
             self._file_menu, "&Save asset", QKeySequence("Ctrl+S"), self._export
+        )
+        self._add_action(
+            self._file_menu,
+            "&Review output...",
+            QKeySequence("Ctrl+R"),
+            self._review_output,
         )
         self._add_action(
             self._file_menu,

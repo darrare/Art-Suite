@@ -30,6 +30,7 @@ class ExportPanel(QWidget):
 
     details_changed = Signal(str, str)  # asset type, name
     export_requested = Signal()
+    review_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -62,6 +63,12 @@ class ExportPanel(QWidget):
         self.export_button = QPushButton("Save asset")
         self.export_button.clicked.connect(self.export_requested)
         layout.addWidget(self.export_button)
+        self.review_button = QPushButton("Review output...")
+        self.review_button.setToolTip(
+            "See everything saved for the game, and delete what you don't want."
+        )
+        self.review_button.clicked.connect(self.review_requested)
+        layout.addWidget(self.review_button)
         self._message = QLabel()
         self._message.setWordWrap(True)
         self._message.setTextFormat(Qt.TextFormat.PlainText)
@@ -121,6 +128,7 @@ class ExportPanel(QWidget):
     def refresh(self) -> None:
         """Update the ID, size and button, such as after a settings change."""
         ready = self._project is not None and self._size is not None
+        self.review_button.setEnabled(self._project is not None)
         self.type_choice.setEnabled(ready)
         self.name.setEnabled(ready)
         self.export_button.setEnabled(False)

@@ -38,6 +38,20 @@ class ImageRecord:
     asset_type: str = "icon"
     asset_name: str = ""
     exported_ids: tuple[str, ...] = ()  # the assets last saved from this image
+    touched: bool = False  # False while it only has automatic starting steps
+
+
+@dataclass
+class Work:
+    """Everything remembered about a project's images.
+
+    ``usual`` holds the steps last used to save each asset type. New images start
+    from them.
+    """
+
+    images: dict[str, ImageRecord] = field(default_factory=dict)
+    usual: dict[str, Steps] = field(default_factory=dict)
+    last_type: str = "icon"
 
 
 def output_spec(project: Project, asset_type: str) -> OutputSpec:
@@ -156,24 +170,53 @@ class History:
         self._merge_key = None
 
 
-def save_records(project: Project, images: dict[str, ImageRecord]) -> None:
-    """Write what is remembered about a project's images, keyed by input file name.
+def usual_from(steps: Steps) -> Steps:
+    """The part of one image's steps worth reusing on others.
+
+    Leaves out what belongs to that one image: its colours, clicked holes, and
+    how its grids line up.
+    """
+    return Steps(
+        background=replace(steps.background, colours=(), holes=()),
+        sheet=replace(steps.sheet, offset_x=0, offset_y=0),
+        resize=replace(steps.resize, block=0.0, shift_x=0, shift_y=0),
+        outline=steps.outline,
+    )
+
+
+def start_from(
+    usual: Steps, colours: tuple[str, ...], grid: tuple[int, int] | None
+) -> Steps:
+    """Starting steps for a new image, given what was found in it."""
+    if grid is None:
+        sheet = replace(usual.sheet, enabled=False)
+    else:
+        sheet = replace(usual.sheet, enabled=True, rows=grid[0], columns=grid[1])
+    background = replace(usual.background, colours=colours, holes=())
+    return replace(usual, background=background, sheet=sheet)
+
+
+def save_work(project: Project, work: Work) -> None:
+    """Write everything remembered about a project's images.
 
     Raises:
         ProjectError: if the file can't be written.
     """
     data = {
         "version": FILE_VERSION,
+        "last_type": work.last_type,
+        "usual": {kind: asdict(steps) for kind, steps in sorted(work.usual.items())},
         "images": {
             name: {
                 **asdict(record.steps),
+                "touched": record.touched,
                 "asset": {
                     "type": record.asset_type,
                     "name": record.asset_name,
                     "exported_ids": list(record.exported_ids),
                 },
             }
-            for name, record in sorted(images.items())
+            for name, record in sorted(work.images.items())
         },
     }
     target = project.folder / STEPS_FILE
@@ -190,50 +233,68 @@ def save_records(project: Project, images: dict[str, ImageRecord]) -> None:
         ) from error
 
 
-def load_records(project: Project) -> dict[str, ImageRecord]:
-    """Read what is remembered about a project's images.
+def load_work(project: Project) -> Work:
+    """Read everything remembered about a project's images.
 
     Raises:
         ProjectError: if the file is damaged or from a newer ArtSuite.
     """
     path = project.folder / STEPS_FILE
     if not path.exists():
-        return {}
+        return Work()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if data["version"] > FILE_VERSION:
             raise ProjectError(
                 f"“{project.name}” was saved by a newer version of ArtSuite."
             )
-        return {
-            name: _record(saved)
-            for name, saved in data["images"].items()
-        }
+        work = Work(
+            images={name: _record(saved) for name, saved in data["images"].items()},
+            last_type=_asset_type(data.get("last_type", "icon")),
+        )
+        if "usual" in data:
+            work.usual = {
+                _asset_type(kind): _steps(saved)
+                for kind, saved in data["usual"].items()
+            }
+        else:  # written before this was remembered, so learn from what was saved
+            for record in work.images.values():
+                if record.exported_ids and record.steps.resize.enabled:
+                    work.usual[record.asset_type] = usual_from(record.steps)
+        return work
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         raise ProjectError(
             f"The saved tool settings for “{project.name}” are damaged, so it "
-            f"wasn't opened. Nothing was changed. The file is {Path(path)}."
+            f"wasn't opened. Nothing was changed. The file is {path}."
         ) from error
+
+
+def _asset_type(value: Any) -> str:
+    if value not in ASSET_TYPES:
+        raise ValueError("unknown asset type")
+    return value
 
 
 def _record(saved: dict[str, Any]) -> ImageRecord:
     asset = saved.get("asset", {})
-    asset_type = asset.get("type", "icon")
-    if asset_type not in ASSET_TYPES:
-        raise ValueError("unknown asset type")
     exported = asset.get("exported_ids", [])
     if asset.get("exported_id"):  # written before sheets could be split
         exported = [asset["exported_id"]]
     return ImageRecord(
-        steps=Steps(
-            background=_background(saved.get("background", {})),
-            sheet=_sheet(saved.get("sheet", {})),
-            resize=_resize(saved.get("resize", {})),
-            outline=_outline(saved.get("outline", {})),
-        ),
-        asset_type=asset_type,
+        steps=_steps(saved),
+        asset_type=_asset_type(asset.get("type", "icon")),
         asset_name=str(asset.get("name", "")),
         exported_ids=tuple(str(asset_id) for asset_id in exported),
+        touched=bool(saved.get("touched", True)),
+    )
+
+
+def _steps(saved: dict[str, Any]) -> Steps:
+    return Steps(
+        background=_background(saved.get("background", {})),
+        sheet=_sheet(saved.get("sheet", {})),
+        resize=_resize(saved.get("resize", {})),
+        outline=_outline(saved.get("outline", {})),
     )
 
 
