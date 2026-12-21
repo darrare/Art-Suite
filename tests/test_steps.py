@@ -6,7 +6,7 @@ import pytest
 
 from core.background import BackgroundSettings
 from core.project import PRESETS, Project, ProjectError, create_project
-from core.steps import History, Steps, load_steps, save_steps
+from core.steps import History, ImageRecord, Steps, load_records, save_records
 
 
 def steps(tolerance: int) -> Steps:
@@ -19,15 +19,20 @@ def project(tmp_path: Path) -> Project:
 
 
 def test_steps_survive_save_and_load(project: Project) -> None:
-    assert load_steps(project) == {}
+    assert load_records(project) == {}
     images = {
-        "ring.png": Steps(
-            BackgroundSettings(("#FF00FF", "#CCCCCC"), 20, 0, 80, False, ((3, 4),))
+        "ring.png": ImageRecord(
+            Steps(
+                BackgroundSettings(("#FF00FF", "#CCCCCC"), 20, 0, 80, False, ((3, 4),))
+            ),
+            "sprite",
+            "Gold ring",
+            "sprite_gold_ring",
         ),
-        "plain é.jpg": Steps(),
+        "plain é.jpg": ImageRecord(),
     }
-    save_steps(project, images)
-    assert load_steps(project) == images
+    save_records(project, images)
+    assert load_records(project) == images
 
 
 @pytest.mark.parametrize(
@@ -43,7 +48,7 @@ def test_damaged_file_is_reported_and_kept(project: Project, content: str) -> No
     path = project.folder / "steps.json"
     path.write_text(content)
     with pytest.raises(ProjectError, match="damaged"):
-        load_steps(project)
+        load_records(project)
     assert path.read_text() == content
 
 

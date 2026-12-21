@@ -14,7 +14,8 @@ TOLERANCE_STEP = 4.41
 EDGE_WIDTH = 2
 # JPEG files smear colour, but not brightness, about this far past the edge.
 TINT_WIDTH = 6
-TINT_STRENGTH = 0.75  # more than this can push yellow edges towards green
+TINT_STRENGTH = 1.0
+TINT_FLOOR = 0.0  # stop at neutral, so yellow parts don't turn green
 # Background colours closer than this, such as the two greys of a checkerboard,
 # also match the blends between them.
 BLEND_DISTANCE = 150.0
@@ -252,6 +253,7 @@ def _remove_smeared_tint(
     reach = (4 * TINT_WIDTH + 1,) * 2
     total = cv2.blur(weights, reach)[zone]
     typical = cv2.blur(tint * weights, reach)[zone] / np.maximum(total, 1e-6)
+    typical = np.maximum(typical, TINT_FLOOR)
     excess = np.where(total > 0.02, np.maximum(tint[zone] - typical, 0), 0)
     result = cleaned.copy()
     result[zone] -= (excess * TINT_STRENGTH)[:, None] * hue

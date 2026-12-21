@@ -9,7 +9,7 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 | 1. Setup and app shell | Done |
 | 2. Projects and prompts | Done |
 | 3. Background removal | Done |
-| 4. Basic export | Not started |
+| 4. Basic export | Done |
 | 5. Resize and sharpen | Not started |
 | 6. 9-slice frames | Not started |
 | 7. Handoff package | Not started |

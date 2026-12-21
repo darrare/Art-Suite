@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 
 from core.background import BackgroundSettings, remove_background
-from core.project import Project, ProjectError, parse_colours
+from core.project import ASSET_TYPES, Project, ProjectError, parse_colours
 
 STEPS_FILE = "steps.json"
 FILE_VERSION = 1
@@ -22,6 +22,16 @@ class Steps:
     """Everything done to one source image. Later tools add a field here."""
 
     background: BackgroundSettings = field(default_factory=BackgroundSettings)
+
+
+@dataclass(frozen=True)
+class ImageRecord:
+    """What is remembered about one image in the input folder."""
+
+    steps: Steps = field(default_factory=Steps)
+    asset_type: str = "icon"
+    asset_name: str = ""
+    exported_id: str | None = None  # the asset last saved from this image
 
 
 def apply_steps(rgba: np.ndarray, steps: Steps) -> np.ndarray:
@@ -80,15 +90,25 @@ class History:
         self._merge_key = None
 
 
-def save_steps(project: Project, images: dict[str, Steps]) -> None:
-    """Write the steps for a project's images, keyed by input file name.
+def save_records(project: Project, images: dict[str, ImageRecord]) -> None:
+    """Write what is remembered about a project's images, keyed by input file name.
 
     Raises:
         ProjectError: if the file can't be written.
     """
     data = {
         "version": FILE_VERSION,
-        "images": {name: asdict(steps) for name, steps in sorted(images.items())},
+        "images": {
+            name: {
+                **asdict(record.steps),
+                "asset": {
+                    "type": record.asset_type,
+                    "name": record.asset_name,
+                    "exported_id": record.exported_id,
+                },
+            }
+            for name, record in sorted(images.items())
+        },
     }
     target = project.folder / STEPS_FILE
     temporary = target.with_suffix(".json.tmp")
@@ -104,8 +124,8 @@ def save_steps(project: Project, images: dict[str, Steps]) -> None:
         ) from error
 
 
-def load_steps(project: Project) -> dict[str, Steps]:
-    """Read the saved steps for a project's images.
+def load_records(project: Project) -> dict[str, ImageRecord]:
+    """Read what is remembered about a project's images.
 
     Raises:
         ProjectError: if the file is damaged or from a newer ArtSuite.
@@ -120,7 +140,7 @@ def load_steps(project: Project) -> dict[str, Steps]:
                 f"“{project.name}” was saved by a newer version of ArtSuite."
             )
         return {
-            name: Steps(background=_background(saved.get("background", {})))
+            name: _record(saved)
             for name, saved in data["images"].items()
         }
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
@@ -128,6 +148,20 @@ def load_steps(project: Project) -> dict[str, Steps]:
             f"The saved tool settings for “{project.name}” are damaged, so it "
             f"wasn't opened. Nothing was changed. The file is {Path(path)}."
         ) from error
+
+
+def _record(saved: dict[str, Any]) -> ImageRecord:
+    asset = saved.get("asset", {})
+    asset_type = asset.get("type", "icon")
+    if asset_type not in ASSET_TYPES:
+        raise ValueError("unknown asset type")
+    exported_id = asset.get("exported_id")
+    return ImageRecord(
+        steps=Steps(background=_background(saved.get("background", {}))),
+        asset_type=asset_type,
+        asset_name=str(asset.get("name", "")),
+        exported_id=None if exported_id is None else str(exported_id),
+    )
 
 
 def _background(saved: dict[str, Any]) -> BackgroundSettings:

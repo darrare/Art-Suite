@@ -23,13 +23,43 @@ def load_image(path: str | Path) -> np.ndarray:
     Raises:
         ImageLoadError: if the file is missing, unreadable or not an image.
     """
-    path = Path(path)
+    return _read(Path(path), None)
+
+
+def load_thumbnail(path: str | Path, size: int) -> np.ndarray:
+    """Read a small RGBA copy of an image that fits in ``size`` x ``size``.
+
+    Raises:
+        ImageLoadError: if the file is missing, unreadable or not an image.
+    """
+    return _read(Path(path), size)
+
+
+def list_images(folder: Path) -> list[Path]:
+    """Image files in a folder, sorted by name."""
+    if not folder.is_dir():
+        return []
+    return sorted(
+        (
+            entry
+            for entry in folder.iterdir()
+            if entry.suffix.lower() in IMAGE_EXTENSIONS and entry.is_file()
+        ),
+        key=lambda entry: entry.name.lower(),
+    )
+
+
+def _read(path: Path, thumbnail: int | None) -> np.ndarray:
     if not path.is_file():
         raise ImageLoadError(f"“{path.name}” couldn't be found.")
     try:
         with Image.open(path) as image:
-            upright = ImageOps.exif_transpose(image)
-            return np.array(upright.convert("RGBA"), dtype=np.uint8)
+            if thumbnail is not None:
+                image.draft("RGB", (thumbnail, thumbnail))  # faster for JPEGs
+            upright = ImageOps.exif_transpose(image).convert("RGBA")
+            if thumbnail is not None:
+                upright.thumbnail((thumbnail, thumbnail))
+            return np.array(upright, dtype=np.uint8)
     except UnidentifiedImageError as error:
         raise ImageLoadError(
             f"“{path.name}” isn't an image ArtSuite can read. "

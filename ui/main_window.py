@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QMimeData, QSettings, Qt, QTimer
+from PySide6.QtCore import QEvent, QMimeData, QSettings, Qt, QTimer
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -21,11 +21,19 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QTabWidget,
     QWidget,
 )
 
 from core.background import BackgroundSettings, suggest_colours
-from core.image_io import IMAGE_EXTENSIONS, ImageLoadError, has_transparency, load_image
+from core.export import asset_exists, export_asset, make_asset_id, suggest_name
+from core.image_io import (
+    IMAGE_EXTENSIONS,
+    ImageLoadError,
+    has_transparency,
+    list_images,
+    load_image,
+)
 from core.project import (
     Project,
     ProjectError,
@@ -35,9 +43,11 @@ from core.project import (
     save_project,
 )
 from core.prompts import BACKGROUND_COLOURS
-from core.steps import Steps, load_steps, save_steps
+from core.steps import ImageRecord, Steps, load_records, save_records
 from ui.background_panel import BackgroundPanel
 from ui.canvas import WHEEL_STEP, Canvas
+from ui.export_panel import ExportPanel
+from ui.image_strip import ImageStrip
 from ui.panels import ImageInfoPanel, ViewPanel
 from ui.project_dialog import ProjectDialog
 from ui.prompt_panel import PromptPanel
@@ -60,8 +70,9 @@ class MainWindow(QMainWindow):
         self._settings = settings
         self._image_name: str | None = None
         self.project: Project | None = None
-        self._saved_steps: dict[str, Steps] = {}
+        self._records: dict[str, ImageRecord] = {}
         self.session = ImageSession(self)
+        self._unsaved = False
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(SAVE_DELAY_MS)
@@ -90,19 +101,41 @@ class MainWindow(QMainWindow):
         self.background_panel = BackgroundPanel()
         self.background_dock = self.add_panel("Remove background", self.background_panel)
         self._connect_session()
+        self.export_panel = ExportPanel()
+        self.export_panel.details_changed.connect(self._asset_details_changed)
+        self.export_panel.export_requested.connect(self._export)
+        export_dock = self.add_panel("Save asset", self.export_panel)
+        self.setTabPosition(
+            Qt.DockWidgetArea.RightDockWidgetArea, QTabWidget.TabPosition.North
+        )
 
         self.info_panel = ImageInfoPanel()
         self.add_panel("Image", self.info_panel)
 
         self.prompt_panel = PromptPanel()
-        self.prompt_panel.changed.connect(self._save_timer.start)
+        self.prompt_panel.changed.connect(self._save_soon)
         self.add_panel(
             "Gemini prompt", self.prompt_panel, Qt.DockWidgetArea.LeftDockWidgetArea
         )
 
+        self.image_strip = ImageStrip()
+        self.image_strip.image_chosen.connect(self._image_chosen)
+        images_dock = self.add_panel(
+            "Project images", self.image_strip, Qt.DockWidgetArea.BottomDockWidgetArea
+        )
+        self.setCorner(
+            Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea
+        )
+        self.setCorner(
+            Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea
+        )
+
+        self.tabifyDockWidget(self.background_dock, export_dock)
+        self.background_dock.raise_()
         self.resizeDocks(
             [self.view_dock, self.background_dock], [230, 480], Qt.Orientation.Vertical
         )
+        self.resizeDocks([images_dock], [140], Qt.Orientation.Vertical)
         self._update_title()
         self._steps_changed()
         self.statusBar().showMessage(
@@ -152,9 +185,19 @@ class MainWindow(QMainWindow):
         self._redo_action.setEnabled(self.session.can_redo)
         if self.project is None or self._image_name is None:
             return
-        if self._saved_steps.get(self._image_name) != self.session.steps:
-            self._saved_steps[self._image_name] = self.session.steps
-            self._save_timer.start()
+        record = self._record()
+        if record.steps != self.session.steps or self._image_name not in self._records:
+            self._update_record(replace(record, steps=self.session.steps))
+
+    def _record(self) -> ImageRecord:
+        """What is remembered about the open image, or a fresh start."""
+        name = self._image_name or ""
+        return self._records.get(name) or ImageRecord(asset_name=suggest_name(name))
+
+    def _update_record(self, record: ImageRecord) -> None:
+        if self.project is not None and self._image_name is not None:
+            self._records[self._image_name] = record
+            self._save_soon()
 
     def _show_pixels(self) -> None:
         """Show the result, or the original while comparing."""
@@ -162,6 +205,59 @@ class MainWindow(QMainWindow):
         pixels = self.session.source if original else self.session.result
         if pixels is not None:
             self.canvas.update_image(pixels)
+
+    # --- Saving assets ---
+
+    def _asset_details_changed(self, asset_type: str, name: str) -> None:
+        self._update_record(
+            replace(self._record(), asset_type=asset_type, asset_name=name)
+        )
+
+    def _export(self) -> None:
+        if self.project is None or self._image_name is None:
+            self.statusBar().showMessage(
+                "Open a project and an image before saving an asset.", 8000
+            )
+            return
+        record = self._record()
+        try:
+            asset_id = make_asset_id(record.asset_type, record.asset_name)
+            if asset_exists(self.project, asset_id) and not self._may_replace(asset_id):
+                return
+            pixels = self.session.final_pixels()
+            path = export_asset(self.project, record.asset_type, asset_id, pixels)
+        except ProjectError as error:
+            QMessageBox.warning(self, "Couldn't save the asset", str(error))
+            return
+        # An ID belongs to the image that saved it last.
+        for name, other in self._records.items():
+            if other.exported_id == asset_id:
+                self._records[name] = replace(other, exported_id=None)
+        self._update_record(replace(self._record(), exported_id=asset_id))
+        self._refresh_images()
+        self.export_panel.show_message(
+            f"Saved {path.name} in the project's output\\assets folder."
+        )
+        self.statusBar().showMessage(f"Saved {path.name}.", 8000)
+
+    def _may_replace(self, asset_id: str) -> bool:
+        owner = next(
+            (name for name, rec in self._records.items() if rec.exported_id == asset_id),
+            None,
+        )
+        if owner == self._image_name:
+            origin = " It was saved from this same image."
+        else:
+            origin = f" It was made from {owner}." if owner else ""
+        answer = QMessageBox.question(
+            self,
+            "Replace this asset?",
+            f"There is already an asset called {asset_id}.{origin}\n\n"
+            "Replace it with the image as it looks now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     # --- Projects ---
 
@@ -178,23 +274,25 @@ class MainWindow(QMainWindow):
             return False
         try:
             project = load_project(folder)
-            saved_steps = load_steps(project)
+            records = load_records(project)
         except ProjectError as error:
             QMessageBox.warning(self, "Couldn't open that project", str(error))
             return False
-        self._use_project(project, saved_steps)
+        self._use_project(project, records)
         return True
 
-    def _use_project(self, project: Project, saved_steps: dict[str, Steps]) -> None:
+    def _use_project(self, project: Project, records: dict[str, ImageRecord]) -> None:
         self.project = project
-        self._saved_steps = saved_steps
+        self._records = records
         self._settings.setValue(LAST_PROJECT, project.folder.name)
         self._image_name = None
         self.session.close_image()
         self.background_panel.set_image(None)
         self.canvas.clear_image()
         self.info_panel.clear()
+        self.export_panel.show_asset(project, None)
         self.prompt_panel.set_project(project)
+        self._refresh_images()
         self._edit_project_action.setEnabled(True)
         self._update_title()
 
@@ -211,6 +309,7 @@ class MainWindow(QMainWindow):
         dialog = ProjectDialog(self._projects_root, self.project, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.prompt_panel.refresh()
+            self.export_panel.refresh()
             self._update_title()
 
     def _list_projects(self) -> None:
@@ -224,20 +323,25 @@ class MainWindow(QMainWindow):
         if not folders:
             self._open_project_menu.addAction("No projects yet").setEnabled(False)
 
+    def _save_soon(self) -> None:
+        self._unsaved = True
+        self._save_timer.start()
+
     def _save_now(self) -> bool:
         """Write any waiting edits. Returns False if that failed."""
-        if self.project is None or not self._save_timer.isActive():
-            return True
         self._save_timer.stop()
+        if self.project is None or not self._unsaved:
+            return True
         return self._try_save()
 
     def _try_save(self) -> bool:
         try:
             save_project(self.project)
-            save_steps(self.project, self._saved_steps)
+            save_records(self.project, self._records)
         except ProjectError as error:
             QMessageBox.warning(self, "Couldn't save", str(error))
             return False
+        self._unsaved = False
         return True
 
     def closeEvent(self, event: QCloseEvent) -> None:
@@ -269,9 +373,15 @@ class MainWindow(QMainWindow):
         self.view_panel.show_original.setChecked(False)
         self.canvas.set_image(rgba)
         self.background_panel.set_image(rgba)
+        saved = self._records.get(path.name)
         self.session.open(
-            rgba, self._starting_steps(rgba), self._saved_steps.get(path.name)
+            rgba, self._starting_steps(rgba), saved.steps if saved else None
         )
+        record = self._record()
+        self.export_panel.show_asset(
+            self.project, (width, height), record.asset_type, record.asset_name
+        )
+        self._refresh_images()
         self.info_panel.show_image(path.name, width, height, has_transparency(rgba))
         self._update_title()
         self.statusBar().showMessage(
@@ -281,6 +391,29 @@ class MainWindow(QMainWindow):
             8000,
         )
         return True
+
+    def _image_chosen(self, path: Path) -> None:
+        if path.name != self._image_name:  # reopening would lose the undo history
+            self.open_image(path)
+        self._refresh_images()
+
+    def _refresh_images(self) -> None:
+        """Bring the image strip up to date with the project's input folder."""
+        if self.project is None:
+            return
+        self.image_strip.show_images(list_images(self.project.input_folder))
+        exported = {
+            name: record.exported_id
+            for name, record in self._records.items()
+            if record.exported_id
+        }
+        self.image_strip.mark(self._image_name, exported)
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        # Notice files added in File Explorer when coming back to the app.
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self._refresh_images()
 
     def _starting_steps(self, rgba: np.ndarray) -> Steps:
         """Remove the colour the prompt asked for, if this image has it."""
@@ -302,6 +435,9 @@ class MainWindow(QMainWindow):
 
         self._add_action(
             self._file_menu, "&Open image...", QKeySequence("Ctrl+O"), self._choose_image
+        )
+        self._add_action(
+            self._file_menu, "&Save asset", QKeySequence("Ctrl+E"), self._export
         )
         self._file_menu.addSeparator()
         self._add_action(self._file_menu, "E&xit", QKeySequence("Ctrl+Q"), self.close)
@@ -382,7 +518,22 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, lambda: self._open_dropped(files))
 
     def _open_dropped(self, files: list[Path]) -> None:
-        if self.open_image(files[0]) and len(files) > 1:
+        if not self.open_image(files[0]) or len(files) == 1:
+            return
+        if self.project is None:
             self.statusBar().showMessage(
-                f"Opened {files[0].name}. ArtSuite opens one image at a time.", 8000
+                f"Opened {files[0].name}. Open a project to add several at once.", 8000
             )
+            return
+        skipped = []
+        for path in files[1:]:
+            try:
+                load_image(path)  # make sure it really is an image
+                import_image(self.project, path)
+            except (ImageLoadError, ProjectError):
+                skipped.append(path.name)
+        self._refresh_images()
+        message = f"Added {len(files) - len(skipped)} images to {self.project.name}."
+        if skipped:
+            message += f" Couldn't add: {', '.join(skipped)}."
+        self.statusBar().showMessage(message, 12000)

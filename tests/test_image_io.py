@@ -6,7 +6,13 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from core.image_io import ImageLoadError, has_transparency, load_image
+from core.image_io import (
+    ImageLoadError,
+    has_transparency,
+    list_images,
+    load_image,
+    load_thumbnail,
+)
 
 
 def test_rgba_pixels_are_read_exactly(tmp_path: Path) -> None:
@@ -69,6 +75,21 @@ def test_truncated_image_has_a_plain_message(tmp_path: Path) -> None:
     path.write_bytes(path.read_bytes()[:2000])
     with pytest.raises(ImageLoadError, match="damaged"):
         load_image(path)
+
+
+def test_thumbnail_fits_and_keeps_shape(tmp_path: Path) -> None:
+    for name in ("a.png", "b.jpg"):
+        path = tmp_path / name
+        Image.new("RGB", (400, 200), (10, 20, 30)).save(path)
+        assert load_thumbnail(path, 100).shape == (50, 100, 4)
+
+
+def test_list_images_skips_other_files(tmp_path: Path) -> None:
+    for name in ("b.PNG", "a.jpg", "notes.txt"):
+        (tmp_path / name).write_bytes(b"")
+    (tmp_path / "folder.png").mkdir()
+    assert [path.name for path in list_images(tmp_path)] == ["a.jpg", "b.PNG"]
+    assert list_images(tmp_path / "missing") == []
 
 
 def test_has_transparency() -> None:

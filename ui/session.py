@@ -27,6 +27,7 @@ class ImageSession(QObject):
         self._start = Steps()
         self._history = History(self._start)
         self._latest = 0  # number of the newest request; older results are dropped
+        self._result_number = -1  # the request that ``result`` belongs to
         self._busy = False
         self._waiting = False
         self._pool = ThreadPoolExecutor(max_workers=1)
@@ -94,6 +95,12 @@ class ImageSession(QObject):
         """Go back to the starting settings. This can be undone."""
         self.change(self._start)
 
+    def final_pixels(self) -> np.ndarray | None:
+        """The result of the current steps, even if the preview isn't ready yet."""
+        if self.source is None or self._result_number == self._latest:
+            return self.result
+        return apply_steps(self.source, self.steps)
+
     def shut_down(self) -> None:
         """Wait for background work to end before the app closes."""
         self._timer.stop()
@@ -132,4 +139,5 @@ class ImageSession(QObject):
             self.failed.emit(problem)
             return
         self.result = result
+        self._result_number = number
         self.result_ready.emit()
