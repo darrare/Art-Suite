@@ -391,6 +391,12 @@ def _frame(saved: dict[str, Any]) -> FrameSettings:
     centre = saved.get("centre", defaults.centre)
     if {horizontal, vertical} - set(SIDE_MODES) or centre not in CENTRES:
         raise ValueError("unknown frame setting")
+    colour = saved.get("centre_colour")
+    if colour is not None:
+        try:
+            (colour,) = parse_colours(colour)
+        except ProjectError as error:
+            raise ValueError("bad colour") from error
     return FrameSettings(
         enabled=bool(saved.get("enabled", defaults.enabled)),
         angle=angle,
@@ -399,6 +405,7 @@ def _frame(saved: dict[str, Any]) -> FrameSettings:
         vertical=vertical,
         clean=bool(saved.get("clean", defaults.clean)),
         centre=centre,
+        centre_colour=colour,
     )
 
 

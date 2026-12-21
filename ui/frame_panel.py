@@ -5,8 +5,10 @@ from __future__ import annotations
 from dataclasses import replace
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
@@ -138,13 +140,19 @@ class FramePanel(QScrollArea):
         self.vertical = self._choice(SIDE_LABELS, SIDE_TIP, "vertical")
         self.centre = self._choice(
             CENTRE_LABELS,
-            "What is inside the four guides. Plain avoids stretched texture behind "
-            "your menu's text.",
+            "What shows behind your menu's text. Keep leaves it as Gemini drew it. "
+            "Plain fills it with one colour. See-through lets the game show behind.",
             "centre",
         )
         side_form.addRow("When wider", self.horizontal)
         side_form.addRow("When taller", self.vertical)
         side_form.addRow("Middle", self.centre)
+        self.centre_colour = QPushButton()
+        self.centre_colour.setToolTip(
+            "Choose the middle's colour. Until you do, it is matched to the image."
+        )
+        self.centre_colour.clicked.connect(self._choose_colour)
+        side_form.addRow("Middle colour", self.centre_colour)
         options.addLayout(side_form)
         self.clean = QCheckBox("Clean up the sides")
         self.clean.setToolTip(
@@ -207,6 +215,14 @@ class FramePanel(QScrollArea):
         ):
             box.setCurrentIndex(box.findData(value))
         self.clean.setChecked(settings.clean)
+        self.centre_colour.setEnabled(settings.centre == PLAIN)
+        self.centre_colour.setText(settings.centre_colour or "Matched automatically")
+        icon = QIcon()
+        if settings.centre_colour:
+            pixmap = QPixmap(16, 16)
+            pixmap.fill(QColor(settings.centre_colour))
+            icon = QIcon(pixmap)
+        self.centre_colour.setIcon(icon)
         self._showing = False
 
     def show_result(self, guides: Guides | None, size: Size, angle: float) -> None:
@@ -227,6 +243,13 @@ class FramePanel(QScrollArea):
     def _change(self, key: str = "", **values: object) -> None:
         if not self._showing:
             self.settings_changed.emit(replace(self._settings, **values), key)
+
+    def _choose_colour(self) -> None:
+        chosen = QColorDialog.getColor(
+            QColor(self._settings.centre_colour or "#2A1E14"), self, "Middle colour"
+        )
+        if chosen.isValid():
+            self._change(centre_colour=chosen.name().upper())
 
     def _auto_angle_edited(self, on: bool) -> None:
         self._change(angle=None if on else self._angle)

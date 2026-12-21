@@ -44,7 +44,8 @@ def test_steps_survive_save_and_load(project: Project) -> None:
                 outline=OutlineSettings(3, "#112233"),
                 sheet=SheetSettings(True, 2, 8, -5, 9, 3),
                 frame=FrameSettings(
-                    False, -1.5, (0.1, 0.2, 0.3, 0.4), "tile", "tile_fit", False, "clear"
+                    False, -1.5, (0.1, 0.2, 0.3, 0.4), "tile", "tile_fit", False, "plain",
+                    "#102030",
                 ),
             ),
             "sprite",

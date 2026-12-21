@@ -150,6 +150,22 @@ def test_middle_choices() -> None:
     assert (plain[middle] == (10, 20, 30, 255)).all()
 
 
+def test_plain_middle_fills_right_up_to_the_frame() -> None:
+    frame = np.pad(make_frame(), ((4, 4), (4, 4), (0, 0)))  # empty space outside too
+    frame[12:-12, 11, 3] = 100  # a soft inner edge
+    settings = FrameSettings(centre=PLAIN, centre_colour="#102030")
+    filled, guides = prepare_frame(frame, settings, False)
+    assert (filled[4:-4, 4:-4, 3] == 255).all()
+    assert (filled[13:-13, 21:-21, :3] == (0x10, 0x20, 0x30)).all()
+    assert (filled[:4] == 0).all() and (filled[:, -4:] == 0).all()
+    assert np.array_equal(filled[4:12, 4:20], frame[4:12, 4:20])
+    wide = stretch_frame(filled, guides, "stretch", "stretch", (300, 200))
+    assert (wide[30:-30, 30:-30] == (0x10, 0x20, 0x30, 255)).all()
+    # With nothing to match, it is a dark shade of the frame rather than empty.
+    matched, _ = prepare_frame(frame, FrameSettings(centre=PLAIN), False)
+    assert matched[44, 52, 3] == 255 and matched[44, 52, :3].max() < 80
+
+
 def test_tile_positions_match_godot() -> None:
     strip = np.zeros((3, 8, 4), np.uint8)
     strip[..., 0] = np.arange(8) * 10

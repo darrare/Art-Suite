@@ -13,6 +13,8 @@ import cv2
 import numpy as np
 from scipy.spatial.distance import cdist
 
+from core.background import hex_to_rgb
+
 STRETCH, TILE, TILE_FIT = "stretch", "tile", "tile_fit"  # names used by the manifest
 SIDE_MODES = (STRETCH, TILE, TILE_FIT)
 KEEP, PLAIN, CLEAR = "keep", "plain", "clear"
@@ -37,6 +39,7 @@ class FrameSettings:
         vertical: the same for the left and right sides as it gets taller.
         clean: make the sides stretch or repeat without smears or seams.
         centre: ``keep`` the middle, make it one ``plain`` colour, or ``clear`` it.
+        centre_colour: the plain colour as ``#RRGGBB``, or None to match the frame.
     """
 
     enabled: bool = True
@@ -46,6 +49,7 @@ class FrameSettings:
     vertical: str = STRETCH
     clean: bool = True
     centre: str = KEEP
+    centre_colour: str | None = None
 
 
 def for_another(settings: FrameSettings) -> FrameSettings:
@@ -229,7 +233,8 @@ def prepare_frame(
 ) -> tuple[np.ndarray, Guides]:
     """Clean up a finished frame's sides and middle, and find its guides.
 
-    The corners are never changed. ``hard_edges`` avoids mixing colours, for
+    The corners' artwork is never changed, though a plain middle also fills the
+    empty space around their inner edges. ``hard_edges`` avoids mixing colours, for
     pixel art.
     """
     height, width = rgba.shape[:2]
@@ -264,7 +269,7 @@ def prepare_frame(
     if settings.centre == CLEAR:
         middle[:] = 0
     elif settings.centre == PLAIN:
-        middle[:] = _typical_pixel(middle)
+        _fill_middle(result, middle, settings.centre_colour)
     elif settings.clean and not hard_edges:
         if settings.horizontal != STRETCH:
             _blend_ends(middle)
@@ -312,6 +317,32 @@ def _blend_ends(part: np.ndarray) -> None:
             np.rint(mixed[..., :3] * 255 / np.maximum(alpha, 1)), 0, 255
         )
         target[..., 3:] = np.rint(alpha)
+
+
+def _fill_middle(image: np.ndarray, middle: np.ndarray, colour: str | None) -> None:
+    """Fill the middle, and any empty space between it and the frame, in place."""
+    if colour is not None:
+        fill = np.array([*hex_to_rgb(colour), 255], np.uint8)
+    else:
+        fill = _typical_pixel(middle)
+        if fill[3] < 128:  # nothing there to match, so use a dark shade of the frame
+            solid = image[image[..., 3] >= 128]
+            if len(solid) == 0:
+                return
+            fill = np.append(np.median(solid[:, :3], axis=0) * 0.35, 255)
+            fill = fill.astype(np.uint8)
+    # Empty areas that can't be reached from the outside are inside the frame.
+    count, areas = cv2.connectedComponents((image[..., 3] < 128).astype(np.uint8))
+    rim = np.concatenate([areas[0], areas[-1], areas[:, 0], areas[:, -1]])
+    inside = np.isin(areas, np.setdiff1d(np.arange(1, count), rim))
+    # Reach under the frame's soft inner edge, so that no light gap shows.
+    inside = cv2.dilate(inside.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    middle[:] = fill
+    cover = image[inside][:, 3:].astype(np.float32) / 255
+    mixed = image[inside][:, :3] * cover + fill[:3] * (1 - cover)
+    image[inside] = np.append(
+        np.rint(mixed), np.full((len(mixed), 1), 255), axis=1
+    ).astype(np.uint8)
 
 
 def _typical_pixel(part: np.ndarray) -> np.ndarray:

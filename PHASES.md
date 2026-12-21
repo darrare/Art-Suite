@@ -12,7 +12,7 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 | 4. Basic export | Done |
 | 5. Resize and sharpen | Done |
 | 6. Sheet slicer and batch processing | Done |
-| 7. 9-slice frames | Built, needs a try on a real Gemini frame |
+| 7. 9-slice frames | Done |
 | 8. Handoff package | Not started |
 | 9. Seamless tiles | Not started |
 
@@ -154,7 +154,7 @@ Try by hand:
 
 ## Phase 7: 9-slice frames
 
-**Built.** Checked with a computer-made crooked wooden frame and real Godot 4.8 renders. Still to be tried on a real Gemini frame.
+Checked against real Godot 4.8 renders, using a computer-made crooked frame and two real Gemini frames.
 
 For panels, buttons and borders that must stretch without smearing wood grain or cracks.
 
