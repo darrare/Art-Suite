@@ -7,7 +7,7 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 | Phase | Status |
 |---|---|
 | 1. Setup and app shell | Done |
-| 2. Projects and prompts | Not started |
+| 2. Projects and prompts | Done |
 | 3. Background removal | Not started |
 | 4. Basic export | Not started |
 | 5. Resize and sharpen | Not started |

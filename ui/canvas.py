@@ -127,6 +127,12 @@ class Canvas(QGraphicsView):
         self._hint.hide()
         self.fit_to_view()
 
+    def clear_image(self) -> None:
+        """Go back to the empty view."""
+        self._item.setPixmap(QPixmap())
+        self._hint.show()
+        self.viewport().update()
+
     def set_canvas_background(self, background: CanvasBackground) -> None:
         """Choose what is drawn behind transparent parts of the image."""
         self._background = background

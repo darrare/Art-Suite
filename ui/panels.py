@@ -90,6 +90,12 @@ class ImageInfoPanel(QWidget):
         layout.addRow("Size", self._size)
         layout.addRow("Transparency", self._transparency)
 
+    def clear(self) -> None:
+        """Show that no image is open."""
+        self._name.setText("No image open")
+        self._size.setText("–")
+        self._transparency.setText("–")
+
     def show_image(
         self, name: str, width: int, height: int, transparent: bool
     ) -> None:
