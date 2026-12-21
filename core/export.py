@@ -11,11 +11,14 @@ Manifest layout, version 1 (``output/ui_manifest.json``)::
           "file": "assets/ui_frame_wood.png",
           "width": 256,
           "height": 256,
+          "description": "Oak menu border",   # only if the user wrote one
+          "stylebox": "assets/ui_frame_wood.tres",   # frames with "frame" only
           "frame": {                       # frames with 9-slice margins only
             "margins": {"left", "top", "right", "bottom"},   # exported pixels
             "horizontal": "stretch",       # or "tile" or "tile_fit"
             "vertical": "stretch",
-            "draw_center": true
+            "draw_center": true,
+            "center_is_empty": false       # whether the game shows through
           },
           "tile": {"seamless": true}       # tiles made seamless only
         }
@@ -84,7 +87,8 @@ class OutputItem:
     """One asset in the output folder.
 
     ``size`` is None if its picture is missing. ``is_listed`` is False for a
-    picture that the manifest doesn't mention.
+    picture that the manifest doesn't mention. ``is_padded`` means a frame has
+    invisible space around it, which would leave gaps around a menu.
     """
 
     asset_id: str
@@ -92,6 +96,8 @@ class OutputItem:
     asset_type: str | None
     size: tuple[int, int] | None
     is_listed: bool
+    description: str = ""
+    is_padded: bool = False
 
 
 def _snake_case(text: str) -> str:
@@ -147,6 +153,36 @@ def load_manifest(project: Project) -> dict[str, Any]:
     return data
 
 
+def save_manifest(project: Project, manifest: dict[str, Any]) -> None:
+    """Replace the project's manifest.
+
+    Raises:
+        ProjectError: if it can't be written.
+    """
+    target = project.output_folder / MANIFEST_FILE
+    part = target.with_suffix(".json.tmp")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part.write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        os.replace(part, target)
+    except OSError as error:
+        raise ProjectError(
+            f"The list of assets couldn't be updated: {error.strerror}."
+        ) from error
+
+
+def project_info(project: Project) -> dict[str, Any]:
+    """The project's settings as the manifest records them."""
+    return {
+        "name": project.name,
+        "art_style": project.art_style.value,
+        "base_unit": project.base_unit,
+        "game_resolution": list(project.game_resolution),
+    }
+
+
 def asset_path(project: Project, asset_id: str) -> Path:
     """Where an asset's PNG is saved."""
     return project.output_folder / "assets" / f"{asset_id}.png"
@@ -172,17 +208,30 @@ def list_output(project: Project) -> list[OutputItem]:
     items = []
     for asset_id in sorted(set(entries) | on_disk):
         path = asset_path(project, asset_id)
-        size = None
+        entry = entries.get(asset_id)
+        kind = entry.get("type") if entry else None
+        size, padded = None, False
         if asset_id in on_disk:
             try:
                 with Image.open(path) as picture:
                     size = picture.size
+                    padded = kind == "frame" and _has_empty_edges(picture)
             except (OSError, ValueError, SyntaxError):
                 pass  # unreadable counts as missing
-        entry = entries.get(asset_id)
-        kind = entry.get("type") if entry else None
-        items.append(OutputItem(asset_id, path, kind, size, entry is not None))
+        text = entry.get("description", "") if entry else ""
+        items.append(
+            OutputItem(asset_id, path, kind, size, entry is not None, text, padded)
+        )
     return items
+
+
+def _has_empty_edges(picture: Image.Image) -> bool:
+    box = picture.convert("RGBA").getchannel("A").getbbox()
+    if box is None:
+        return True
+    width, height = picture.size
+    gaps = (box[0], box[1], width - box[2], height - box[3])
+    return max(gaps) > max(width, height) * 0.03
 
 
 def remove_assets(
@@ -203,19 +252,8 @@ def remove_assets(
         if not path.exists() or discard(path):
             removed.append(asset_id)
             manifest["assets"].pop(asset_id, None)
-    target = project.output_folder / MANIFEST_FILE
-    if removed and target.exists():
-        part = target.with_suffix(".json.tmp")
-        try:
-            part.write_text(
-                json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8",
-            )
-            os.replace(part, target)
-        except OSError as error:
-            raise ProjectError(
-                f"The list of assets couldn't be updated: {error.strerror}."
-            ) from error
+    if removed and (project.output_folder / MANIFEST_FILE).exists():
+        save_manifest(project, manifest)
     return removed
 
 
@@ -260,23 +298,21 @@ def export_assets(
 
     entries = dict(manifest["assets"])
     for asset_id, rgba in assets:
+        description = entries.get(asset_id, {}).get("description")
         entries[asset_id] = {
             "type": asset_type,
             "file": f"assets/{asset_id}.png",
             "width": rgba.shape[1],
             "height": rgba.shape[0],
         }
+        if description:
+            entries[asset_id]["description"] = description
         if frames and asset_id in frames:
             entries[asset_id]["frame"] = asdict(frames[asset_id])
         if tile is not None:
             entries[asset_id]["tile"] = asdict(tile)
     manifest["assets"] = dict(sorted(entries.items()))
-    manifest["project"] = {
-        "name": project.name,
-        "art_style": project.art_style.value,
-        "base_unit": project.base_unit,
-        "game_resolution": list(project.game_resolution),
-    }
+    manifest["project"] = project_info(project)
 
     manifest_path = project.output_folder / MANIFEST_FILE
     parts: list[tuple[Path, Path]] = []

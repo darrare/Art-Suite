@@ -35,6 +35,7 @@ from core.export import (
     remove_assets,
     suggest_name,
 )
+from core.handoff import update_package
 from core.image_io import (
     IMAGE_EXTENSIONS,
     ImageLoadError,
@@ -493,6 +494,7 @@ class MainWindow(QMainWindow):
                 return []
             frames = piece_frames(base, pieces, steps.frame)
             export_assets(self.project, record.asset_type, assets, frames)
+            update_package(self.project)
         except ProjectError as error:
             QMessageBox.warning(self, "Couldn't save the asset", str(error))
             return []
@@ -529,6 +531,7 @@ class MainWindow(QMainWindow):
             return
         try:
             remove_assets(self.project, older, move_to_recycle_bin)
+            update_package(self.project)
         except ProjectError as error:
             QMessageBox.warning(self, "Couldn't delete", str(error))
 

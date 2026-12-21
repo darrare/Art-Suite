@@ -1,0 +1,179 @@
+"""Tests for the package that a game receives."""
+
+import json
+import re
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from core.export import (
+    FrameData,
+    Margins,
+    export_asset,
+    export_assets,
+    load_manifest,
+    remove_assets,
+)
+from core.handoff import (
+    GAME_FOLDER,
+    NO_DESCRIPTION,
+    package_files,
+    plan_send,
+    publish_zip,
+    send_to_game,
+    set_description,
+    update_package,
+)
+from core.project import PRESETS, ArtStyle, Project, ProjectError, create_project
+
+
+def picture(width: int = 64, height: int = 64, alpha: int = 255) -> np.ndarray:
+    result = np.full((height, width, 4), 90, np.uint8)
+    result[..., 3] = alpha
+    return result
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Project:
+    made = create_project(tmp_path, "My Game!", PRESETS[-1])
+    export_assets(made, "icon", [(f"icon_ore_{n:02}", picture()) for n in (1, 2, 3)])
+    frame = picture(100, 80)
+    frame[20:-20, 20:-20] = 0
+    data = FrameData(Margins(21, 22, 23, 24), "tile", "tile_fit")
+    export_asset(made, "frame", "ui_frame_oak", frame, frame=data)
+    return made
+
+
+@pytest.fixture
+def game(tmp_path: Path) -> Path:
+    folder = tmp_path / "game"
+    folder.mkdir()
+    (folder / "project.godot").write_text("config_version=5\n")
+    (folder / "CLAUDE.md").write_text("mine")
+    return folder
+
+
+def read(project: Project, name: str) -> str:
+    return (project.output_folder / name).read_text(encoding="utf-8")
+
+
+def test_instructions_cover_every_asset(project: Project) -> None:
+    set_description(project, "icon_ore_02", "  Copper | ore\n chunk ")
+    update_package(project)
+    text = read(project, "ASSETS.md")
+    for asset_id in load_manifest(project)["assets"]:
+        assert f"| `{asset_id}` |" in text
+    assert "| `icon_ore_02` | Copper \\| ore chunk | 64x64 |" in text
+    assert f"| `icon_ore_01` | {NO_DESCRIPTION} |" in text
+    assert "21, 22, 23, 24 | repeat | repeat to fit | 44x46 | empty |" in text
+    assert "icon_ore_02.png" in text  # described assets are used as examples
+    prompts = read(project, "PROMPTS.md")
+    assert "`icon_ore_01` to `icon_ore_03`" in prompts and "`ui_frame_oak`" in prompts
+    assert "## Tiles" not in text and "## Sprites" not in text
+
+
+def test_only_real_assets_are_mentioned(project: Project) -> None:
+    export_asset(project, "tile", "tile_grass", picture())
+    export_asset(project, "sprite", "sprite_hero", picture())
+    export_asset(project, "frame", "ui_frame_fixed", picture())
+    update_package(project)
+    listed = set(load_manifest(project)["assets"])
+    text = read(project, "ASSETS.md") + read(project, "PROMPTS.md")
+    assert set(re.findall(r"\b(?:icon|tile|ui_frame|sprite)_[a-z]+\w*", text)) == listed
+    for path in re.findall(rf"res://{GAME_FOLDER}/(assets/\w+\.\w+)", text):
+        assert (project.output_folder / path).is_file()
+    assert "can't be stretched" in text
+
+
+def test_texture_filter_follows_the_art_style(project: Project) -> None:
+    update_package(project)
+    assert "must be **Linear**" in read(project, "ASSETS.md")
+    project.art_style = ArtStyle.PIXEL
+    update_package(project)
+    assert "default_texture_filter=0" in read(project, "ASSETS.md")
+    assert load_manifest(project)["project"]["art_style"] == "pixel"
+
+
+def test_stylebox_matches_the_manifest(project: Project) -> None:
+    update_package(project)
+    text = read(project, "assets/ui_frame_oak.tres")
+    assert f'path="res://{GAME_FOLDER}/assets/ui_frame_oak.png"' in text
+    for line in (
+        "texture_margin_left = 21.0",
+        "texture_margin_bottom = 24.0",
+        "axis_stretch_horizontal = 1",
+        "axis_stretch_vertical = 2",
+    ):
+        assert line in text
+    assert "draw_center" not in text
+
+
+def test_descriptions_survive_saving_again(project: Project) -> None:
+    set_description(project, "icon_ore_01", "Gold ore")
+    export_asset(project, "icon", "icon_ore_01", picture())
+    assert load_manifest(project)["assets"]["icon_ore_01"]["description"] == "Gold ore"
+    set_description(project, "icon_ore_01", " ")
+    assert "description" not in load_manifest(project)["assets"]["icon_ore_01"]
+    with pytest.raises(ProjectError):
+        set_description(project, "icon_nothing", "x")
+
+
+def test_removed_assets_leave_the_instructions(project: Project) -> None:
+    update_package(project)
+
+    def discard(path: Path) -> bool:
+        path.unlink()
+        return True
+
+    remove_assets(project, ["ui_frame_oak"], discard)
+    update_package(project)
+    assert "ui_frame_oak" not in read(project, "ASSETS.md") + read(project, "PROMPTS.md")
+    assert not (project.output_folder / "assets/ui_frame_oak.tres").exists()
+
+
+def test_zip_holds_the_whole_package(project: Project, tmp_path: Path) -> None:
+    (project.output_folder / "assets/icon_stray.png").write_bytes(b"x")
+    target = tmp_path / "art.zip"
+    assert publish_zip(project, target) == 4
+    with zipfile.ZipFile(target) as archive:
+        names = set(archive.namelist())
+        manifest = json.loads(archive.read(f"{GAME_FOLDER}/ui_manifest.json"))
+    assert names == {f"{GAME_FOLDER}/{name}" for name in package_files(project)}
+    for entry in manifest["assets"].values():
+        assert f"{GAME_FOLDER}/{entry['file']}" in names
+    assert not any("stray" in name for name in names)
+
+
+def test_sending_only_touches_its_own_files(project: Project, game: Path) -> None:
+    (game / GAME_FOLDER / "assets").mkdir(parents=True)
+    for name in ("CLAUDE.md", "assets/icon_old.png", "assets/icon_ore_01.png.import"):
+        (game / GAME_FOLDER / name).write_text("theirs")
+    plan = plan_send(project, game)
+    assert len(plan.new) == 8 and not plan.replaced
+    assert plan.left_over == ("assets/icon_old.png",)
+    assert not (game / GAME_FOLDER / "ASSETS.md").exists()  # planning changes nothing
+    send_to_game(project, plan)
+    assert (game / "CLAUDE.md").read_text() == "mine"
+    for name in ("CLAUDE.md", "assets/icon_old.png", "assets/icon_ore_01.png.import"):
+        assert (game / GAME_FOLDER / name).read_text() == "theirs"
+    assert len(plan_send(project, game).unchanged) == 8
+
+    export_asset(project, "icon", "icon_ore_01", picture(alpha=100))
+    again = plan_send(project, game)
+    assert again.replaced == ("assets/icon_ore_01.png",) and not again.new
+    send_to_game(project, again)
+    assert not list(game.rglob("*.tmp"))
+
+
+def test_problems_stop_the_package(project: Project, tmp_path: Path, game: Path) -> None:
+    with pytest.raises(ProjectError, match="project.godot"):
+        plan_send(project, tmp_path)
+    (project.output_folder / "assets/icon_ore_02.png").unlink()
+    with pytest.raises(ProjectError, match="icon_ore_02"):
+        plan_send(project, game)
+    empty = create_project(tmp_path, "Empty", PRESETS[0])
+    with pytest.raises(ProjectError, match="Nothing"):
+        publish_zip(empty, tmp_path / "no.zip")
+    assert not (tmp_path / "no.zip").exists()

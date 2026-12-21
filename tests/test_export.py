@@ -173,6 +173,16 @@ def test_output_lists_mismatches(project: Project) -> None:
     assert not found["icon_loose"].is_listed and found["icon_loose"].size == (7, 5)
 
 
+def test_padded_frames_are_noticed(project: Project) -> None:
+    frame = np.full((100, 100, 4), 200, np.uint8)
+    export_asset(project, "frame", "ui_frame_good", frame)
+    frame = np.pad(frame, ((10, 10), (0, 0), (0, 0)))
+    export_asset(project, "frame", "ui_frame_gap", frame)
+    export_asset(project, "icon", "icon_gap", frame)  # normal for an icon
+    found = {item.asset_id: item.is_padded for item in list_output(project)}
+    assert found == {"ui_frame_good": False, "ui_frame_gap": True, "icon_gap": False}
+
+
 def test_removing_assets(project: Project) -> None:
     names = ("icon_a", "icon_b", "icon_c")
     export_assets(project, "icon", [(name, picture(1)) for name in names])

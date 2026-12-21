@@ -1,0 +1,598 @@
+"""The package a game receives: its instructions, and ways to deliver it.
+
+``ASSETS.md`` and ``PROMPTS.md`` are written entirely from the manifest, so they
+can't disagree with it. The reader knows nothing about ArtSuite.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+from core.export import (
+    MANIFEST_FILE,
+    asset_path,
+    load_manifest,
+    project_info,
+    save_manifest,
+)
+from core.frame import TILE, TILE_FIT, smallest_size
+from core.project import ASSET_TYPES, Project, ProjectError
+
+GAME_FOLDER = "artsuite"  # the package's folder inside a Godot project
+GAME_PATH = f"res://{GAME_FOLDER}"
+ASSETS_FILE, PROMPTS_FILE = "ASSETS.md", "PROMPTS.md"
+NO_DESCRIPTION = "*(no description, look at the picture)*"
+MAX_DESCRIPTION = 200
+_STRETCH_NUMBERS = {TILE: 1, TILE_FIT: 2}  # Godot's names for these; stretch is 0
+_SIDE_WORDS = {TILE: "repeat", TILE_FIT: "repeat to fit"}
+Entries = dict[str, dict[str, Any]]
+
+
+# --- Keeping the package up to date ---
+
+
+def update_package(project: Project) -> None:
+    """Bring everything that is generated in line with the saved assets.
+
+    Raises:
+        ProjectError: if the manifest is damaged or a file can't be written.
+    """
+    manifest = load_manifest(project)
+    manifest["project"] = project_info(project)
+    entries: Entries = manifest["assets"]
+    texts: dict[Path, str] = {}
+    folder = project.output_folder / "assets"
+    for asset_id, entry in entries.items():
+        if "frame" in entry:
+            entry["frame"]["center_is_empty"] = _center_is_empty(
+                asset_path(project, asset_id), entry
+            )
+            entry["stylebox"] = f"assets/{asset_id}.tres"
+            texts[folder / f"{asset_id}.tres"] = stylebox_text(asset_id, entry)
+        else:
+            entry.pop("stylebox", None)
+    texts[project.output_folder / ASSETS_FILE] = assets_text(manifest)
+    texts[project.output_folder / PROMPTS_FILE] = prompts_text(manifest)
+    save_manifest(project, manifest)
+    try:
+        for path, text in texts.items():
+            _write(path, text)
+        for old in folder.glob("ui_frame_*.tres"):  # generated for a removed frame
+            if old not in texts:
+                old.unlink()
+    except OSError as error:
+        raise ProjectError(
+            f"The instructions for the game couldn't be written: {error.strerror}."
+        ) from error
+
+
+def set_description(project: Project, asset_id: str, text: str) -> None:
+    """Remember what an asset shows. An empty text forgets it.
+
+    Raises:
+        ProjectError: if the asset isn't in the manifest or it can't be saved.
+    """
+    manifest = load_manifest(project)
+    if asset_id not in manifest["assets"]:
+        raise ProjectError(f"There is no asset called {asset_id}.")
+    text = " ".join(text.split())[:MAX_DESCRIPTION]
+    if text:
+        manifest["assets"][asset_id]["description"] = text
+    else:
+        manifest["assets"][asset_id].pop("description", None)
+    save_manifest(project, manifest)
+
+
+def _write(path: Path, text: str) -> None:
+    if path.exists() and path.read_bytes() == text.encode("utf-8"):
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".tmp")
+    part.write_bytes(text.encode("utf-8"))
+    os.replace(part, path)
+
+
+def _center_is_empty(path: Path, entry: dict[str, Any]) -> bool:
+    if not entry["frame"]["draw_center"]:
+        return True
+    try:
+        with Image.open(path) as picture:
+            alpha = np.array(picture.convert("RGBA"))[..., 3]
+    except (OSError, ValueError, SyntaxError):
+        return False  # a missing picture is reported when the package is sent
+    margins = entry["frame"]["margins"]
+    height, width = alpha.shape
+    middle = alpha[
+        margins["top"] : height - margins["bottom"],
+        margins["left"] : width - margins["right"],
+    ]
+    return middle.size == 0 or float(np.median(middle)) < 128
+
+
+def stylebox_text(asset_id: str, entry: dict[str, Any]) -> str:
+    """A Godot ``StyleBoxTexture`` resource with a frame's exact settings."""
+    frame = entry["frame"]
+    lines = [
+        '[gd_resource type="StyleBoxTexture" load_steps=2 format=3]',
+        "",
+        f'[ext_resource type="Texture2D" path="{GAME_PATH}/{entry["file"]}" id="1"]',
+        "",
+        "[resource]",
+        'texture = ExtResource("1")',
+    ]
+    for side in ("left", "top", "right", "bottom"):
+        lines.append(f"texture_margin_{side} = {float(frame['margins'][side])}")
+    for axis in ("horizontal", "vertical"):
+        number = _STRETCH_NUMBERS.get(frame[axis], 0)
+        if number:
+            lines.append(f"axis_stretch_{axis} = {number}")
+    if not frame["draw_center"]:
+        lines.append("draw_center = false")
+    return "\n".join(lines) + "\n"
+
+
+# --- ASSETS.md ---
+
+
+def assets_text(manifest: dict[str, Any]) -> str:
+    """Instructions for using the assets, for a reader who has only the package."""
+    info, entries = manifest["project"], manifest["assets"]
+    pixel = info["art_style"] == "pixel"
+    width, height = info["game_resolution"]
+    parts = [
+        f"# {info['name']}: 2D art for Godot 4.8",
+        "This folder holds finished art for the game. Read this file before using "
+        "any of it. It was generated by ArtSuite, the tool the game's owner uses to "
+        "prepare art, and **everything in this folder is replaced on the next "
+        "export**, so never edit or add files here.",
+        "- `assets/`: the pictures, plus a `.tres` style for each stretchable frame\n"
+        f"- `{MANIFEST_FILE}`: the same facts as below, as exact data\n"
+        f"- `{PROMPTS_FILE}`: example requests for the owner to paste to you",
+        "## Before you start",
+        f"1. This folder must be at `{GAME_PATH}/`, next to `project.godot`. If it is "
+        "anywhere else, move the whole folder, or the `.tres` files won't find their "
+        "pictures.\n"
+        "2. Godot must import new pictures before `load()` works. Open the project in "
+        "the editor once, or run `godot --headless --import` in the project folder. "
+        "Do this again whenever the art is updated.\n"
+        "3. Check the settings below.",
+        "## Style and settings",
+        f"- Art style: {'pixel art' if pixel else 'painted, smooth'}\n"
+        f"- Base unit: {info['base_unit']} pixels. Lay things out in multiples of it.\n"
+        f"- Made for a {width}x{height} game, where one picture pixel covers one "
+        "screen pixel. If the game's viewport is a different size, tell the owner "
+        "instead of changing it.",
+        _filter_text(pixel),
+        "## Rules",
+        "- Use the pictures exactly as they are. Don't recolour, crop or redraw them.\n"
+        "- Show them at their own size. "
+        + (
+            "If they must be larger, use whole multiples only (2x, 3x).\n"
+            if pixel
+            else "Enlarging makes them blurry.\n"
+        )
+        + "- If you need art that isn't here, or another size, ask the owner to "
+        "export it from ArtSuite. Don't invent file names or draw a replacement.\n"
+        "- If an asset has no description, open its PNG and look before using it.",
+    ]
+    for kind in ASSET_TYPES:
+        chosen = {i: e for i, e in entries.items() if e["type"] == kind}
+        if chosen:
+            parts += _SECTIONS[kind](chosen, pixel)
+    if not entries:
+        parts.append("Nothing has been exported yet.")
+    return "\n\n".join(parts) + "\n"
+
+
+def _filter_text(pixel: bool) -> str:
+    if not pixel:
+        return (
+            "Texture filtering must be **Linear**, which is Godot's default. If the "
+            "project uses Nearest, set `texture_filter = "
+            "CanvasItem.TEXTURE_FILTER_LINEAR` on the nodes that show this art."
+        )
+    return (
+        "Texture filtering must be **Nearest**, or the art looks blurry. Put this in "
+        "`project.godot`:\n\n"
+        "```ini\n[rendering]\n\ntextures/canvas_textures/default_texture_filter=0\n"
+        "```\n\n"
+        "If other art in the game needs smooth filtering, instead set "
+        "`texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST` on each node that shows "
+        "this art. Keep positions on whole pixels."
+    )
+
+
+def _cell(entry: dict[str, Any]) -> str:
+    text = entry.get("description", "").replace("\\", "\\\\").replace("|", "\\|")
+    return text or NO_DESCRIPTION
+
+
+def _table(entries: Entries) -> str:
+    rows = ["| ID | What it shows | Size |", "|---|---|---|"]
+    rows += [
+        f"| `{asset_id}` | {_cell(entry)} | {entry['width']}x{entry['height']} |"
+        for asset_id, entry in entries.items()
+    ]
+    return "\n".join(rows) + f"\n\nEach one is `{GAME_PATH}/assets/<ID>.png`."
+
+
+def _example(entries: Entries) -> tuple[str, dict[str, Any]]:
+    """The asset to use in sample code: a described one if possible."""
+    described = [i for i, entry in entries.items() if entry.get("description")]
+    asset_id = (described or list(entries))[0]
+    return asset_id, entries[asset_id]
+
+
+def _icons(entries: Entries, pixel: bool) -> list[str]:
+    _, entry = _example(entries)
+    return [
+        "## Icons",
+        "For inventory slots, skills and buttons. Show one with a `TextureRect`, or "
+        "set it as a `Button`'s `icon`.",
+        f"""```gdscript
+var icon := TextureRect.new()
+icon.texture = load("{GAME_PATH}/{entry['file']}")
+icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+icon.custom_minimum_size = Vector2({entry['width']}, {entry['height']})
+add_child(icon)
+```""",
+        "Numbered icons came from one sheet. The numbers only show their order, so "
+        "go by the description.",
+        _table(entries),
+    ]
+
+
+def _tiles(entries: Entries, pixel: bool) -> list[str]:
+    _, entry = _example(entries)
+    return [
+        "## Tiles",
+        "Surfaces such as ground and walls. For a map, add the picture to a `TileSet` "
+        "as an atlas source whose `texture_region_size` is the picture's size, and "
+        "use a `TileMapLayer`. To fill one area, use a `TextureRect`:",
+        f"""```gdscript
+var ground := TextureRect.new()
+ground.texture = load("{GAME_PATH}/{entry['file']}")
+ground.stretch_mode = TextureRect.STRETCH_TILE
+ground.size = Vector2({entry['width'] * 4}, {entry['height'] * 4})
+add_child(ground)
+```""",
+        _seams(entries),
+        _table(entries),
+    ]
+
+
+def _seams(entries: Entries) -> str:
+    seamless = [i for i, e in entries.items() if e.get("tile", {}).get("seamless")]
+    if len(seamless) == len(entries):
+        return "All of them repeat without visible seams."
+    if not seamless:
+        return "They haven't been made seamless, so joins may show when repeated."
+    names = ", ".join(f"`{asset_id}`" for asset_id in seamless)
+    return f"Only these repeat without visible seams: {names}."
+
+
+def _frames(entries: Entries, pixel: bool) -> list[str]:
+    stretchy = {i: e for i, e in entries.items() if "frame" in e}
+    fixed = {i: e for i, e in entries.items() if "frame" not in e}
+    parts = ["## Frames"]
+    if stretchy:
+        asset_id, entry = _example(stretchy)
+        frame = entry["frame"]
+        margins = frame["margins"]
+        least = smallest_size(tuple(margins.values()))
+        size = (max(480, least[0] * 2), max(320, least[1] * 2))
+        parts += [
+            "Borders for menus, panels and buttons that can be **any size**. The "
+            "corners never change; the sides and middle grow to fit (9-slice).",
+            "**For a menu or panel**, use a `PanelContainer` with the ready-made "
+            "style. Its children are kept clear of the corners automatically:",
+            f"""```gdscript
+var panel := PanelContainer.new()
+panel.add_theme_stylebox_override("panel", load("{GAME_PATH}/{entry['stylebox']}"))
+panel.custom_minimum_size = Vector2({size[0]}, {size[1]})
+add_child(panel)
+```""",
+            "The same style works for a `Button`'s `normal`, `hover` and `pressed` "
+            "styles. If the contents sit too far in, set the `content_margin_*` "
+            "values on a `duplicate()` of the style.",
+            "**For decoration only**, use a `NinePatchRect` with the values from the "
+            "table:",
+            f"""```gdscript
+var frame := NinePatchRect.new()
+frame.texture = load("{GAME_PATH}/{entry['file']}")
+frame.patch_margin_left = {margins['left']}
+frame.patch_margin_top = {margins['top']}
+frame.patch_margin_right = {margins['right']}
+frame.patch_margin_bottom = {margins['bottom']}
+frame.axis_stretch_horizontal = {_mode_constant(frame['horizontal'])}
+frame.axis_stretch_vertical = {_mode_constant(frame['vertical'])}
+frame.draw_center = {str(frame['draw_center']).lower()}
+frame.size = Vector2({size[0]}, {size[1]})
+add_child(frame)
+```""",
+            "- **Keep each frame's margins and side modes exactly as listed.** The "
+            "picture was prepared for them, so other values smear or show joins. For "
+            "a different look, ask the owner to save the frame again from ArtSuite.\n"
+            "- Resize with `size` or `custom_minimum_size`, never `scale`, which would "
+            "distort the corners.\n"
+            "- A frame can't be smaller than its corners. Below the smallest size "
+            "listed, ask for a smaller export.\n"
+            "- Where the middle is empty, whatever is behind shows through. Put a "
+            "`ColorRect` or panel behind it if text would be hard to read.",
+            "| ID | What it shows | Picture | Margins: left, top, right, bottom | "
+            "When wider | When taller | Smallest size | Middle |\n"
+            "|---|---|---|---|---|---|---|---|\n"
+            + "\n".join(_frame_row(i, e) for i, e in stretchy.items())
+            + f"\n\nEach one is `{GAME_PATH}/assets/<ID>.png`, with its style in "
+            "`<ID>.tres`.",
+        ]
+    if fixed:
+        parts += [
+            "These frames **can't be stretched**. Show them with a `TextureRect` at "
+            "their own size.",
+            _table(fixed),
+        ]
+    return parts
+
+
+def _mode_constant(mode: str) -> str:
+    name = {TILE: "TILE", TILE_FIT: "TILE_FIT"}.get(mode, "STRETCH")
+    return f"NinePatchRect.AXIS_STRETCH_MODE_{name}"
+
+
+def _frame_row(asset_id: str, entry: dict[str, Any]) -> str:
+    frame = entry["frame"]
+    margins = tuple(frame["margins"].values())
+    least = smallest_size(margins)
+    return (
+        f"| `{asset_id}` | {_cell(entry)} | {entry['width']}x{entry['height']} | "
+        f"{', '.join(map(str, margins))} | "
+        f"{_SIDE_WORDS.get(frame['horizontal'], 'stretch')} | "
+        f"{_SIDE_WORDS.get(frame['vertical'], 'stretch')} | {least[0]}x{least[1]} | "
+        f"{'empty' if frame['center_is_empty'] else 'filled'} |"
+    )
+
+
+def _sprites(entries: Entries, pixel: bool) -> list[str]:
+    _, entry = _example(entries)
+    return [
+        "## Sprites",
+        "Characters and objects in the world. Each is a single still picture, not an "
+        "animation. Show one with a `Sprite2D`:",
+        f"""```gdscript
+var sprite := Sprite2D.new()
+sprite.texture = load("{GAME_PATH}/{entry['file']}")
+sprite.position = Vector2({entry['width'] * 2}, {entry['height'] * 2})
+add_child(sprite)
+```""",
+        "A `Sprite2D` is placed by its centre. To place something by its feet, set "
+        "`offset.y` to minus half its height.",
+        _table(entries),
+    ]
+
+
+_SECTIONS: dict[str, Callable[[Entries, bool], list[str]]] = {
+    "icon": _icons,
+    "tile": _tiles,
+    "frame": _frames,
+    "sprite": _sprites,
+}
+
+
+# --- PROMPTS.md ---
+
+
+def prompts_text(manifest: dict[str, Any]) -> str:
+    """Example prompts for the owner to paste to the Claude working on the game."""
+    entries: Entries = manifest["assets"]
+    by_type = {
+        kind: {i: e for i, e in entries.items() if e["type"] == kind}
+        for kind in ASSET_TYPES
+    }
+    start = f"Read {GAME_FOLDER}/{ASSETS_FILE} first."
+    prompts = [
+        (
+            "Set up, once per game",
+            f"Read {GAME_FOLDER}/{ASSETS_FILE}. Check that this Godot project meets "
+            "what it asks for, import the pictures, and tell me about any setting you "
+            f"want to change before changing it. Then add a line to this project's "
+            f"CLAUDE.md saying to read {GAME_FOLDER}/{ASSETS_FILE} before working on "
+            f"anything visual, and to never edit files inside {GAME_FOLDER}/.",
+        )
+    ]
+    frames = {i: e for i, e in by_type["frame"].items() if "frame" in e}
+    icons = by_type["icon"]
+    if icons:
+        prompts.append(
+            (
+                "Show an icon",
+                f"{start} Make a small test scene that shows {_named(icons)} in the "
+                "middle of the screen at its own size, then run it.",
+            )
+        )
+    if frames:
+        prompts.append(
+            (
+                "Make a menu",
+                f"{start} Make a pause menu scene using the frame {_named(frames)}, "
+                "with the title \"Paused\" and Resume and Quit buttons inside it. Keep "
+                "it centred when the window changes size.",
+            )
+        )
+    if frames and icons:
+        some = list(icons)[:16]
+        which = f"`{some[0]}`" if len(some) == 1 else f"`{some[0]}` to `{some[-1]}`"
+        prompts.append(
+            (
+                "Make an inventory",
+                f"{start} Make an inventory window with the frame "
+                f"`{_example(frames)[0]}` as its border and a grid of slots, 4 across. "
+                f"Fill the slots with {which}, and show an item's name when the "
+                "mouse is over it. Take the names from the descriptions.",
+            )
+        )
+    if by_type["sprite"]:
+        prompts.append(
+            (
+                "Put something in the world",
+                f"{start} Add {_named(by_type['sprite'])} to my main scene as its own "
+                "reusable scene, standing on the ground.",
+            )
+        )
+    if by_type["tile"]:
+        prompts.append(
+            (
+                "Cover the ground",
+                f"{start} Make a test scene with a TileMapLayer, and cover the screen "
+                f"with {_named(by_type['tile'])}.",
+            )
+        )
+    prompts.append(
+        (
+            "After sending new or changed art",
+            f"I updated the art in {GAME_FOLDER}/. Read {GAME_FOLDER}/{ASSETS_FILE} "
+            "again and import the new files. Then check that every asset the game "
+            "uses is still listed there, and tell me about any that aren't.",
+        )
+    )
+    parts = [
+        f"# Prompts for {manifest['project']['name']}'s Claude",
+        "Open Claude in the game's own folder, then copy one of these and change the "
+        "details to suit.",
+    ]
+    for title, prompt in prompts:
+        parts += [f"## {title}", f"```text\n{prompt}\n```"]
+    return "\n\n".join(parts) + "\n"
+
+
+def _named(entries: Entries) -> str:
+    asset_id, entry = _example(entries)
+    text = entry.get("description", "").replace("`", "'")
+    return f"`{asset_id}` ({text})" if text else f"`{asset_id}`"
+
+
+# --- Delivery ---
+
+
+@dataclass(frozen=True)
+class SendPlan:
+    """What sending the package would do to a game, as paths inside the package."""
+
+    target: Path
+    new: tuple[str, ...]
+    replaced: tuple[str, ...]
+    unchanged: tuple[str, ...]
+    left_over: tuple[str, ...]  # sent before, but no longer in the package
+
+
+def package_files(project: Project) -> dict[str, Path]:
+    """Every file to deliver, by its path inside the package, freshly updated.
+
+    Raises:
+        ProjectError: if there is nothing to send, or a picture is missing.
+    """
+    update_package(project)
+    entries = load_manifest(project)["assets"]
+    if not entries:
+        raise ProjectError("Nothing has been saved yet, so there is nothing to send.")
+    names = [MANIFEST_FILE, ASSETS_FILE, PROMPTS_FILE]
+    for entry in entries.values():
+        names += [entry[key] for key in ("file", "stylebox") if key in entry]
+    files = {name: project.output_folder / name for name in names}
+    missing = [Path(name).stem for name, path in files.items() if not path.is_file()]
+    if missing:
+        raise ProjectError(
+            f"The picture is missing for: {', '.join(missing)}. Save it again, or "
+            "delete it from the output."
+        )
+    return files
+
+
+def publish_zip(project: Project, target: Path) -> int:
+    """Zip the package and return how many assets it holds.
+
+    Raises:
+        ProjectError: if the package isn't complete or the zip can't be written.
+    """
+    files = package_files(project)
+    part = target.with_name(target.name + ".tmp")
+    try:
+        with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name, path in files.items():
+                archive.write(path, f"{GAME_FOLDER}/{name}")
+        os.replace(part, target)
+    except OSError as error:
+        part.unlink(missing_ok=True)
+        raise ProjectError(
+            f"The zip file couldn't be saved: {error.strerror}."
+        ) from error
+    return len(load_manifest(project)["assets"])
+
+
+def zip_name(project: Project) -> str:
+    """A file name to suggest for the zip."""
+    name = re.sub(r"[^A-Za-z0-9]+", "_", project.name).strip("_") or "game"
+    return f"{name}_art.zip"
+
+
+def plan_send(project: Project, game: Path) -> SendPlan:
+    """Work out what sending would change, without changing anything there.
+
+    Raises:
+        ProjectError: if it isn't a Godot project or the package isn't complete.
+    """
+    if not (game / "project.godot").is_file():
+        raise ProjectError(f"{game} doesn't contain a project.godot file.")
+    target = game / GAME_FOLDER
+    new, replaced, unchanged = [], [], []
+    files = package_files(project)
+    try:
+        for name, path in files.items():
+            there = target / name
+            if not there.exists():
+                new.append(name)
+            elif there.is_file() and there.read_bytes() == path.read_bytes():
+                unchanged.append(name)
+            else:
+                replaced.append(name)
+        found = [
+            f"assets/{path.name}"
+            for path in sorted((target / "assets").glob("*"))
+            if path.suffix in (".png", ".tres")
+        ]
+    except OSError as error:
+        raise ProjectError(f"The game couldn't be read: {error.strerror}.") from error
+    left_over = tuple(name for name in found if name not in files)
+    return SendPlan(target, tuple(new), tuple(replaced), tuple(unchanged), left_over)
+
+
+def send_to_game(project: Project, plan: SendPlan) -> None:
+    """Copy the new and changed files of a plan. Nothing else is touched.
+
+    Raises:
+        ProjectError: if a file can't be copied. Trying again is safe.
+    """
+    try:
+        # The instructions go last, so they never describe files not yet there.
+        names = (*plan.new, *plan.replaced)
+        for name in sorted(names, key=lambda n: not n.startswith("assets/")):
+            there = plan.target / name
+            there.parent.mkdir(parents=True, exist_ok=True)
+            part = there.with_name(there.name + ".tmp")
+            shutil.copyfile(project.output_folder / name, part)
+            os.replace(part, there)
+    except OSError as error:
+        raise ProjectError(
+            f"Some files couldn't be copied to the game: {error.strerror}. If Godot is "
+            "using them, close it and send again."
+        ) from error

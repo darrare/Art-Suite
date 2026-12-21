@@ -13,7 +13,7 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 | 5. Resize and sharpen | Done |
 | 6. Sheet slicer and batch processing | Done |
 | 7. 9-slice frames | Done |
-| 8. Handoff package | Not started |
+| 8. Handoff package | Built, needs a try with a fresh Claude |
 | 9. Seamless tiles | Not started |
 
 ## Decisions that span phases
@@ -177,6 +177,8 @@ Try by hand:
 - Drag the preview very wide and very tall, watching the corners and the wood grain
 
 ## Phase 8: Handoff package
+
+**Built.** Every code sample in `ASSETS.md` runs in a blank Godot 4.8 project and matches the preview. Still to do: the test with a fresh Claude session.
 
 - Generate `ASSETS.md` and `PROMPTS.md` as described in `CLAUDE.md`
 - Build the text per asset type, so phase 9 can extend it
