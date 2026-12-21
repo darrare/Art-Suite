@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import Enum
 
 import numpy as np
@@ -15,6 +16,7 @@ from PySide6.QtGui import (
     QKeyEvent,
     QMouseEvent,
     QPainter,
+    QPen,
     QPixmap,
     QResizeEvent,
     QTransform,
@@ -71,6 +73,15 @@ def _checkerboard() -> QPixmap:
     return tile
 
 
+@dataclass(frozen=True)
+class CellMark:
+    """A numbered box to draw over the image."""
+
+    box: tuple[int, int, int, int]  # left, top, right, bottom in image pixels
+    number: int
+    colour: QColor
+
+
 class Canvas(QGraphicsView):
     """Shows one image, with wheel zoom and middle-click or space-drag panning.
 
@@ -93,6 +104,7 @@ class Canvas(QGraphicsView):
         self._checker = _checkerboard()
         self._space_held = False
         self._picking = False
+        self._cells: list[CellMark] = []
         self._pan_button: Qt.MouseButton | None = None
         self._pan_from = QPoint()
         # Cursor position and the image point under it, kept while the wheel
@@ -140,6 +152,11 @@ class Canvas(QGraphicsView):
         """Turn reporting of clicked image pixels on or off."""
         self._picking = picking
         self._update_cursor()
+
+    def set_cells(self, cells: list[CellMark]) -> None:
+        """Draw these boxes over the image. An empty list removes them."""
+        self._cells = cells
+        self.viewport().update()
 
     def clear_image(self) -> None:
         """Go back to the empty view."""
@@ -324,6 +341,28 @@ class Canvas(QGraphicsView):
             self.viewport().setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.viewport().unsetCursor()
+
+    def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
+        if not self._cells or not self.has_image():
+            return
+        painter.save()
+        to_view = painter.worldTransform()
+        painter.resetTransform()  # keep lines and numbers the same size on screen
+        font = painter.font()
+        font.setPixelSize(13)
+        font.setBold(True)
+        painter.setFont(font)
+        for cell in self._cells:
+            left, top, right, bottom = cell.box
+            area = to_view.mapRect(QRectF(left, top, right - left, bottom - top))
+            for width, colour in ((3, QColor(0, 0, 0, 160)), (1, cell.colour)):
+                painter.setPen(QPen(colour, width))
+                painter.drawRect(area)
+            tag = QRectF(area.left() + 2, area.top() + 2, 26, 18)
+            painter.fillRect(tag, QColor(0, 0, 0, 170))
+            painter.setPen(cell.colour)
+            painter.drawText(tag, Qt.AlignmentFlag.AlignCenter, str(cell.number))
+        painter.restore()
 
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
         painter.fillRect(rect, SURROUND)

@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from core.background import BackgroundSettings, remove_background
+from core.outline import MAX_WIDTH, OutlineSettings
 from core.project import ASSET_TYPES, MAX_SIZE, Project, ProjectError, parse_colours
 from core.resize import OutputSpec, ResizeSettings, finish_asset
+from core.sheet import MAX_CELLS, Piece, SheetSettings, split_sheet
 
 STEPS_FILE = "steps.json"
 FILE_VERSION = 1
@@ -23,7 +25,9 @@ class Steps:
     """Everything done to one source image. Later tools add a field here."""
 
     background: BackgroundSettings = field(default_factory=BackgroundSettings)
+    sheet: SheetSettings = field(default_factory=SheetSettings)
     resize: ResizeSettings = field(default_factory=ResizeSettings)
+    outline: OutlineSettings = field(default_factory=OutlineSettings)
 
 
 @dataclass(frozen=True)
@@ -33,7 +37,7 @@ class ImageRecord:
     steps: Steps = field(default_factory=Steps)
     asset_type: str = "icon"
     asset_name: str = ""
-    exported_id: str | None = None  # the asset last saved from this image
+    exported_ids: tuple[str, ...] = ()  # the assets last saved from this image
 
 
 def output_spec(project: Project, asset_type: str) -> OutputSpec:
@@ -51,14 +55,54 @@ def cut_out(rgba: np.ndarray, steps: Steps) -> np.ndarray:
     return remove_background(rgba, steps.background)
 
 
-def finish(cut: np.ndarray, steps: Steps, spec: OutputSpec) -> np.ndarray:
-    """Run the remaining tools on the result of ``cut_out``."""
-    return finish_asset(cut, steps.resize, spec)
+def finish(cut: np.ndarray, steps: Steps, spec: OutputSpec) -> list[Piece]:
+    """Run the remaining tools on the result of ``cut_out``.
+
+    Gives one piece, or one per cell if the image is a sheet to split.
+    """
+    pieces = split_sheet(cut, steps.sheet) if steps.sheet.enabled else [Piece(cut)]
+    return [
+        piece
+        if piece.pixels is None
+        else replace(
+            piece,
+            pixels=finish_asset(piece.pixels, steps.resize, spec, steps.outline),
+        )
+        for piece in pieces
+    ]
 
 
-def apply_steps(rgba: np.ndarray, steps: Steps, spec: OutputSpec) -> np.ndarray:
+def apply_steps(rgba: np.ndarray, steps: Steps, spec: OutputSpec) -> list[Piece]:
     """Run every tool, in the fixed order, on an untouched source image."""
     return finish(cut_out(rgba, steps), steps, spec)
+
+
+def steps_for_another(steps: Steps, colours: tuple[str, ...]) -> Steps:
+    """Adapt one image's steps for a different image.
+
+    ``colours`` are that image's own background colours, if they were found.
+    Clicked holes are dropped, since they belong to positions in the first image.
+    """
+    background = replace(
+        steps.background, colours=colours or steps.background.colours, holes=()
+    )
+    return replace(steps, background=background)
+
+
+def piece_ids(asset_id: str, pieces: list[Piece]) -> list[tuple[str, np.ndarray]]:
+    """Pair every image to save with its ID, numbering the cells of a sheet.
+
+    Cells keep their number when others are empty: ``icon_ore_01``, ``icon_ore_03``.
+    """
+    digits = max(len(str(len(pieces))), 2)
+    return [
+        (
+            asset_id if piece.number is None else f"{asset_id}_{piece.number:0{digits}}",
+            piece.pixels,
+        )
+        for piece in pieces
+        if piece.pixels is not None
+    ]
 
 
 class History:
@@ -126,7 +170,7 @@ def save_records(project: Project, images: dict[str, ImageRecord]) -> None:
                 "asset": {
                     "type": record.asset_type,
                     "name": record.asset_name,
-                    "exported_id": record.exported_id,
+                    "exported_ids": list(record.exported_ids),
                 },
             }
             for name, record in sorted(images.items())
@@ -177,25 +221,54 @@ def _record(saved: dict[str, Any]) -> ImageRecord:
     asset_type = asset.get("type", "icon")
     if asset_type not in ASSET_TYPES:
         raise ValueError("unknown asset type")
-    exported_id = asset.get("exported_id")
+    exported = asset.get("exported_ids", [])
+    if asset.get("exported_id"):  # written before sheets could be split
+        exported = [asset["exported_id"]]
     return ImageRecord(
         steps=Steps(
             background=_background(saved.get("background", {})),
+            sheet=_sheet(saved.get("sheet", {})),
             resize=_resize(saved.get("resize", {})),
+            outline=_outline(saved.get("outline", {})),
         ),
         asset_type=asset_type,
         asset_name=str(asset.get("name", "")),
-        exported_id=None if exported_id is None else str(exported_id),
+        exported_ids=tuple(str(asset_id) for asset_id in exported),
     )
 
 
 def _number(
-    saved: dict[str, Any], key: str, default: float, most: int, whole: bool = True
+    saved: dict[str, Any],
+    key: str,
+    default: float,
+    most: int,
+    least: int = 0,
+    whole: bool = True,
 ) -> Any:
     value = saved.get(key, default)
-    if not isinstance(value, int if whole else (int, float)) or not 0 <= value <= most:
-        raise ValueError(f"{key} must be a number from 0 to {most}")
+    kind = int if whole else (int, float)
+    if not isinstance(value, kind) or not least <= value <= most:
+        raise ValueError(f"{key} must be a number from {least} to {most}")
     return value
+
+
+def _sheet(saved: dict[str, Any]) -> SheetSettings:
+    return SheetSettings(
+        enabled=bool(saved.get("enabled", False)),
+        rows=_number(saved, "rows", 4, MAX_CELLS, least=1),
+        columns=_number(saved, "columns", 4, MAX_CELLS, least=1),
+        offset_x=_number(saved, "offset_x", 0, MAX_SIZE, least=-MAX_SIZE),
+        offset_y=_number(saved, "offset_y", 0, MAX_SIZE, least=-MAX_SIZE),
+        inset=_number(saved, "inset", 0, MAX_SIZE),
+    )
+
+
+def _outline(saved: dict[str, Any]) -> OutlineSettings:
+    try:
+        (colour,) = parse_colours(saved.get("colour", "#000000"))
+    except ProjectError as error:
+        raise ValueError("bad colour") from error
+    return OutlineSettings(_number(saved, "width", 0, MAX_WIDTH), colour)
 
 
 def _resize(saved: dict[str, Any]) -> ResizeSettings:

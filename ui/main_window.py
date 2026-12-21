@@ -10,6 +10,7 @@ from PySide6.QtCore import QEvent, QMimeData, QSettings, Qt, QTimer
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
+    QColor,
     QDragEnterEvent,
     QDropEvent,
     QKeySequence,
@@ -21,12 +22,13 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QTabWidget,
     QWidget,
 )
 
 from core.background import BackgroundSettings, suggest_colours
-from core.export import asset_exists, export_asset, make_asset_id, suggest_name
+from core.export import asset_exists, export_assets, make_asset_id, suggest_name
 from core.image_io import (
     IMAGE_EXTENSIONS,
     ImageLoadError,
@@ -43,10 +45,21 @@ from core.project import (
     save_project,
 )
 from core.prompts import BACKGROUND_COLOURS
-from core.resize import OutputSpec, ResizeSettings, looks_like_sheet, output_size
-from core.steps import ImageRecord, Steps, load_records, output_spec, save_records
+from core.resize import OutputSpec, ResizeSettings, output_size
+from core.sheet import Piece, SheetSettings, cell_boxes, guess_grid
+from core.steps import (
+    ImageRecord,
+    Steps,
+    apply_steps,
+    load_records,
+    output_spec,
+    piece_ids,
+    save_records,
+    steps_for_another,
+)
 from ui.background_panel import BackgroundPanel
-from ui.canvas import WHEEL_STEP, Canvas
+from ui.batch_dialog import BatchDialog
+from ui.canvas import WHEEL_STEP, Canvas, CellMark
 from ui.export_panel import ExportPanel
 from ui.image_strip import ImageStrip
 from ui.panels import CUT, FINISHED, ORIGINAL, ImageInfoPanel, ViewPanel
@@ -54,10 +67,13 @@ from ui.project_dialog import ProjectDialog
 from ui.prompt_panel import PromptPanel
 from ui.resize_panel import ResizePanel
 from ui.session import ImageSession
+from ui.sheet_panel import SheetPanel
 from ui.true_size import TrueSizeView
 
 LAST_PROJECT = "last_project"
 SAVE_DELAY_MS = 500
+CELL_FULL, CELL_CUT = QColor(80, 220, 255), QColor(255, 150, 40)
+CELL_EMPTY = QColor(150, 150, 150)
 PAINTED_SHARPEN = 35  # brings back what shrinking to about 64 px softens
 
 
@@ -103,7 +119,10 @@ class MainWindow(QMainWindow):
         self.view_dock = self.add_panel("View", self.view_panel)
 
         self.background_panel = BackgroundPanel()
-        self.background_dock = self.add_panel("Remove background", self.background_panel)
+        self.background_dock = self.add_panel("Background", self.background_panel)
+        self.sheet_panel = SheetPanel()
+        sheet_dock = self.add_panel("Sheet", self.sheet_panel)
+        self._is_sheet = False
         self.resize_panel = ResizePanel()
         resize_dock = self.add_panel("Resize", self.resize_panel)
         self.true_size = TrueSizeView()
@@ -111,7 +130,7 @@ class MainWindow(QMainWindow):
         self.export_panel = ExportPanel()
         self.export_panel.details_changed.connect(self._asset_details_changed)
         self.export_panel.export_requested.connect(self._export)
-        export_dock = self.add_panel("Save asset", self.export_panel)
+        export_dock = self.add_panel("Save", self.export_panel)
         self.setTabPosition(
             Qt.DockWidgetArea.RightDockWidgetArea, QTabWidget.TabPosition.North
         )
@@ -140,12 +159,14 @@ class MainWindow(QMainWindow):
             Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea
         )
 
-        self.tabifyDockWidget(self.background_dock, resize_dock)
+        self.tabifyDockWidget(self.background_dock, sheet_dock)
+        self.tabifyDockWidget(sheet_dock, resize_dock)
         self.tabifyDockWidget(resize_dock, export_dock)
         self.background_dock.raise_()
         # Background removal is judged at full size, the other tools on the result.
         for dock, stage in (
             (self.background_dock, CUT),
+            (sheet_dock, CUT),
             (resize_dock, FINISHED),
             (export_dock, FINISHED),
         ):
@@ -191,8 +212,15 @@ class MainWindow(QMainWindow):
         panel.picking_changed.connect(self._picking_changed)
         self.resize_panel.settings_changed.connect(self._resize_changed)
         self.resize_panel.drag_ended.connect(session.end_merge)
-        self.resize_panel.reset_requested.connect(
-            lambda: self._resize_changed(session.start.resize, "")
+        self.resize_panel.outline_changed.connect(
+            lambda outline, key: session.change(
+                replace(session.steps, outline=outline), key or None
+            )
+        )
+        self.resize_panel.reset_requested.connect(self._reset_resize)
+        self.sheet_panel.settings_changed.connect(self._sheet_changed)
+        self.sheet_panel.reset_requested.connect(
+            lambda: self._sheet_changed(session.start.sheet, "")
         )
         self.resize_panel.type_changed.connect(
             lambda kind: self.export_panel.set_type(kind)
@@ -215,6 +243,40 @@ class MainWindow(QMainWindow):
     def _resize_changed(self, settings: ResizeSettings, key: str) -> None:
         self.session.change(replace(self.session.steps, resize=settings), key or None)
 
+    def _reset_resize(self) -> None:
+        start = self.session.start
+        self.session.change(
+            replace(self.session.steps, resize=start.resize, outline=start.outline)
+        )
+
+    def _sheet_changed(self, settings: SheetSettings, key: str) -> None:
+        steps = self.session.steps
+        if settings.enabled and not steps.sheet.enabled:
+            # Any earlier size was meant for the whole sheet, not for one cell.
+            steps = replace(steps, resize=self._starting_resize())
+        elif steps.sheet.enabled and not settings.enabled and self._is_sheet:
+            steps = replace(steps, resize=ResizeSettings())  # back to full size
+        self.session.change(replace(steps, sheet=settings), key or None)
+
+    def _show_cells(self) -> None:
+        """Draw the grid over the full-size image."""
+        sheet, source = self.session.steps.sheet, self.session.source
+        if source is None or not sheet.enabled or self.view_panel.stage == FINISHED:
+            self.canvas.set_cells([])
+            return
+        height, width = source.shape[:2]
+        pieces = {piece.number: piece for piece in self.session.pieces}
+        marks = []
+        for number, box in enumerate(cell_boxes(sheet, width, height), start=1):
+            piece = pieces.get(number)
+            colour = CELL_FULL
+            if piece is not None and piece.is_cut:
+                colour = CELL_CUT
+            elif piece is not None and piece.pixels is None:
+                colour = CELL_EMPTY
+            marks.append(CellMark(box, number, colour))
+        self.canvas.set_cells(marks)
+
     def _picking_changed(self, picking: bool) -> None:
         # Clicked points belong to the full-size image, so show that.
         if picking and self.view_panel.stage == FINISHED:
@@ -225,6 +287,7 @@ class MainWindow(QMainWindow):
         if self.view_panel.stage == FINISHED:
             self.background_panel.set_mode(None)
         self._show_pixels()
+        self._show_cells()
 
     def _spec(self) -> OutputSpec:
         """What the project asks of the open image's asset type."""
@@ -238,11 +301,20 @@ class MainWindow(QMainWindow):
         self.resize_panel.show_settings(
             steps.resize, self.session.spec, self._record().asset_type
         )
+        self.resize_panel.show_outline(steps.outline)
+        self.sheet_panel.show_settings(steps.sheet)
+        self.resize_panel.show_sheet_hint(self._is_sheet and not steps.sheet.enabled)
         if self.session.source is not None:
             height, width = self.session.source.shape[:2]
-            self.export_panel.set_size(
-                output_size(steps.resize, self.session.spec, (width, height))
+            cells = 0
+            if steps.sheet.enabled:
+                cells = steps.sheet.rows * steps.sheet.columns
+                left, top, right, bottom = cell_boxes(steps.sheet, width, height)[0]
+                width, height = right - left, bottom - top
+            self.export_panel.set_output(
+                output_size(steps.resize, self.session.spec, (width, height)), cells
             )
+        self._show_cells()
         self._undo_action.setEnabled(self.session.can_undo)
         self._redo_action.setEnabled(self.session.can_redo)
         if self.project is None or self._image_name is None:
@@ -264,6 +336,8 @@ class MainWindow(QMainWindow):
     def _result_ready(self) -> None:
         self._show_pixels()
         self.true_size.show_asset(self.session.result)
+        self.sheet_panel.show_pieces(self.session.pieces)
+        self._show_cells()
 
     def _show_pixels(self) -> None:
         """Show the chosen version of the image."""
@@ -290,45 +364,137 @@ class MainWindow(QMainWindow):
                 "Open a project and an image before saving an asset.", 8000
             )
             return
-        record = self._record()
+        saved = self._save_assets(self._image_name, self.session.final_pieces())
+        if not saved:
+            return
+        self._refresh_images()
+        if len(saved) == 1:
+            text = f"Saved {saved[0]}.png"
+        else:
+            text = f"Saved {len(saved)} assets, {saved[0]} to {saved[-1]},"
+        self.export_panel.show_message(
+            f"{text} in the project's output\\assets folder."
+        )
+        self.statusBar().showMessage(f"{text.rstrip(',')}.", 8000)
+
+    def _save_assets(self, image_name: str, pieces: list[Piece]) -> list[str]:
+        """Save one image's assets. Returns their IDs, or nothing if cancelled."""
+        record = self._records.get(image_name) or ImageRecord(
+            asset_name=suggest_name(image_name)
+        )
         try:
-            asset_id = make_asset_id(record.asset_type, record.asset_name)
-            if asset_exists(self.project, asset_id) and not self._may_replace(asset_id):
-                return
-            pixels = self.session.final_pixels()
-            path = export_asset(self.project, record.asset_type, asset_id, pixels)
+            base = make_asset_id(record.asset_type, record.asset_name)
+            assets = piece_ids(base, pieces)
+            if not assets:
+                raise ProjectError(f"Every cell of {image_name} is empty.")
+            ids = [asset_id for asset_id, _ in assets]
+            existing = [i for i in ids if asset_exists(self.project, i)]
+            cut = [str(piece.number) for piece in pieces if piece.is_cut]
+            if (existing or cut) and not self._may_save(image_name, existing, cut):
+                return []
+            export_assets(self.project, record.asset_type, assets)
         except ProjectError as error:
             QMessageBox.warning(self, "Couldn't save the asset", str(error))
-            return
+            return []
         # An ID belongs to the image that saved it last.
         for name, other in self._records.items():
-            if other.exported_id == asset_id:
-                self._records[name] = replace(other, exported_id=None)
-        self._update_record(replace(self._record(), exported_id=asset_id))
-        self._refresh_images()
-        self.export_panel.show_message(
-            f"Saved {path.name} in the project's output\\assets folder."
-        )
-        self.statusBar().showMessage(f"Saved {path.name}.", 8000)
+            kept = tuple(i for i in other.exported_ids if i not in ids)
+            self._records[name] = replace(other, exported_ids=kept)
+        self._records[image_name] = replace(record, exported_ids=tuple(ids))
+        self._save_soon()
+        return ids
 
-    def _may_replace(self, asset_id: str) -> bool:
-        owner = next(
-            (name for name, rec in self._records.items() if rec.exported_id == asset_id),
-            None,
+    def _may_save(self, image_name: str, existing: list[str], cut: list[str]) -> bool:
+        """Ask before replacing assets or saving images that look cut off."""
+        text = []
+        if existing:
+            owners = {
+                name
+                for name, record in self._records.items()
+                if set(record.exported_ids) & set(existing)
+            }
+            if len(existing) == 1:
+                text.append(f"There is already an asset called {existing[0]}.")
+            else:
+                text.append(
+                    f"{len(existing)} of these assets already exist, "
+                    f"{existing[0]} to {existing[-1]}."
+                )
+            if owners == {image_name}:
+                text[-1] += " It was" if len(existing) == 1 else " They were"
+                text[-1] += " saved from this same image."
+            elif owners:
+                text[-1] += f" Made from {', '.join(sorted(owners))}."
+        if cut:
+            text.append(
+                f"Artwork touches a grid line in {image_name}, so part may be "
+                f"missing: {', '.join(cut)}."
+            )
+        text.append(
+            "Replace with the new version?" if existing else "Save them anyway?"
         )
-        if owner == self._image_name:
-            origin = " It was saved from this same image."
-        else:
-            origin = f" It was made from {owner}." if owner else ""
         answer = QMessageBox.question(
             self,
-            "Replace this asset?",
-            f"There is already an asset called {asset_id}.{origin}\n\n"
-            "Replace it with the image as it looks now?",
+            "Replace assets?" if existing else "Save cut-off images?",
+            "\n\n".join(text),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         return answer == QMessageBox.StandardButton.Yes
+
+    def _use_settings_elsewhere(self) -> None:
+        if self.project is None or self._image_name is None:
+            self.statusBar().showMessage("Open an image first.", 8000)
+            return
+        others = [
+            path.name
+            for path in list_images(self.project.input_folder)
+            if path.name != self._image_name
+        ]
+        if not others:
+            self.statusBar().showMessage("There are no other images here yet.", 8000)
+            return
+        dialog = BatchDialog(self._image_name, others, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._apply_to(dialog.chosen(), dialog.save_too.isChecked())
+
+    def _apply_to(self, names: list[str], save_too: bool) -> None:
+        """Copy the open image's steps to others, and optionally save them."""
+        steps, asset_type = self.session.steps, self._record().asset_type
+        progress = QProgressDialog("", "Stop", 0, len(names), self)
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(500)
+        done, count, problems = 0, 0, []
+        for index, name in enumerate(names):
+            progress.setLabelText(f"Working on {name}...")
+            progress.setValue(index)
+            if progress.wasCanceled():
+                break
+            try:
+                rgba = load_image(self.project.input_folder / name)
+            except ImageLoadError:
+                problems.append(name)
+                continue
+            old = self._records.get(name) or ImageRecord(asset_name=suggest_name(name))
+            colours = self._starting_steps(rgba).background.colours
+            adapted = steps_for_another(steps, colours)
+            self._records[name] = replace(old, steps=adapted, asset_type=asset_type)
+            self._save_soon()
+            done += 1
+            if save_too:
+                pieces = apply_steps(rgba, adapted, output_spec(self.project, asset_type))
+                saved = self._save_assets(name, pieces)
+                count += len(saved)
+                if not saved:
+                    problems.append(name)
+        progress.setValue(len(names))
+        self._refresh_images()
+        text = f"Settings copied to {done} image{'' if done == 1 else 's'}."
+        if save_too:
+            text += f" {count} assets saved."
+        if problems:
+            text += f" Not saved: {', '.join(problems)}."
+        self.statusBar().showMessage(text, 15000)
 
     # --- Projects ---
 
@@ -360,6 +526,8 @@ class MainWindow(QMainWindow):
         self.session.close_image()
         self.background_panel.set_image(None)
         self.resize_panel.set_active(False)
+        self.sheet_panel.setEnabled(False)
+        self.canvas.set_cells([])
         self.true_size.show_asset(None)
         self.canvas.clear_image()
         self.info_panel.clear()
@@ -454,11 +622,15 @@ class MainWindow(QMainWindow):
             self.project, (width, height), record.asset_type, record.asset_name
         )
         start = self._starting_steps(rgba)
-        is_sheet = looks_like_sheet(rgba, start.background)
-        if self.project is not None and not is_sheet:
-            sharpening = 0 if self._spec().pixel_art else PAINTED_SHARPEN
-            start = replace(start, resize=ResizeSettings(True, sharpen=sharpening))
-        self.resize_panel.set_active(True, is_sheet)
+        grid = guess_grid(rgba, start.background)
+        self._is_sheet = grid is not None
+        if grid is not None:
+            sheet = SheetSettings(self.project is not None, *grid)
+            start = replace(start, sheet=sheet)
+        if self.project is not None:
+            start = replace(start, resize=self._starting_resize())
+        self.resize_panel.set_active(True)
+        self.sheet_panel.setEnabled(True)
         self.session.open(rgba, start, saved.steps if saved else None, self._spec())
         self._refresh_images()
         self.info_panel.show_image(path.name, width, height, has_transparency(rgba))
@@ -482,9 +654,9 @@ class MainWindow(QMainWindow):
             return
         self.image_strip.show_images(list_images(self.project.input_folder))
         exported = {
-            name: record.exported_id
+            name: record.exported_ids
             for name, record in self._records.items()
-            if record.exported_id
+            if record.exported_ids
         }
         self.image_strip.mark(self._image_name, exported)
 
@@ -493,6 +665,10 @@ class MainWindow(QMainWindow):
         # Notice files added in File Explorer when coming back to the app.
         if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
             self._refresh_images()
+
+    def _starting_resize(self) -> ResizeSettings:
+        sharpening = 0 if self._spec().pixel_art else PAINTED_SHARPEN
+        return ResizeSettings(True, sharpen=sharpening)
 
     def _starting_steps(self, rgba: np.ndarray) -> Steps:
         """Remove the colour the prompt asked for, if this image has it."""
@@ -521,6 +697,12 @@ class MainWindow(QMainWindow):
         )
         self._add_action(
             self._file_menu, "&Save asset", QKeySequence("Ctrl+S"), self._export
+        )
+        self._add_action(
+            self._file_menu,
+            "&Use these settings on other images...",
+            QKeySequence("Ctrl+Shift+S"),
+            self._use_settings_elsewhere,
         )
         self._file_menu.addSeparator()
         self._add_action(self._file_menu, "E&xit", QKeySequence("Ctrl+Q"), self.close)

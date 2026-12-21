@@ -3,13 +3,11 @@
 import numpy as np
 import pytest
 
-from core.background import BackgroundSettings
 from core.resize import (
     OutputSpec,
     ResizeSettings,
     finish_asset,
     limit_colours,
-    looks_like_sheet,
     output_size,
     sharpen,
     use_palette,
@@ -164,28 +162,3 @@ def test_sharpening_raises_contrast_and_keeps_alpha() -> None:
     result = sharpen(image, 60)
     assert result[5, 9, 0] < 100 and result[5, 10, 0] > 150
     assert (result[..., 3] == 255).all()
-
-
-def test_sheets_are_noticed() -> None:
-    single = block(200, 200, (40, 40, 160, 160))
-    sheet = np.tile(single, (3, 3, 1))
-    row = np.tile(single, (1, 3, 1))
-    assert looks_like_sheet(sheet, BackgroundSettings())
-    assert not looks_like_sheet(single, BackgroundSettings())
-    assert not looks_like_sheet(row, BackgroundSettings())
-    assert not looks_like_sheet(art(200), BackgroundSettings())
-    assert not looks_like_sheet(np.zeros((9, 9, 4), np.uint8), BackgroundSettings())
-
-
-def test_sheet_on_a_fake_checkerboard_is_noticed() -> None:
-    yy, xx = np.mgrid[0:600, 0:600]
-    board = np.where((xx // 16 + yy // 16) % 2 == 0, 255, 204)
-    image = np.full((600, 600, 4), 255, np.uint8)
-    image[..., :3] = board[..., None]
-    single = image.copy()
-    single[100:500, 100:500] = RED
-    for top in (50, 350):
-        for left in (50, 350):
-            image[top : top + 200, left : left + 200] = RED
-    assert looks_like_sheet(image, BackgroundSettings())
-    assert not looks_like_sheet(single, BackgroundSettings())

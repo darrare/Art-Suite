@@ -9,6 +9,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from core.background import BackgroundSettings
 from core.resize import OutputSpec
+from core.sheet import Piece, contact_sheet
 from core.steps import History, Steps, apply_steps, cut_out, finish
 
 PREVIEW_DELAY_MS = 50
@@ -26,7 +27,8 @@ class ImageSession(QObject):
         super().__init__(parent)
         self.source: np.ndarray | None = None
         self.cut: np.ndarray | None = None  # full size, background removed
-        self.result: np.ndarray | None = None  # the finished asset
+        self.result: np.ndarray | None = None  # the finished asset, or all of them
+        self.pieces: list[Piece] = []  # what would be saved
         self.spec = OutputSpec()
         self._cut_for: tuple[int, BackgroundSettings] | None = None
         self._start = Steps()
@@ -69,6 +71,7 @@ class ImageSession(QObject):
         self.source = source
         self.cut = None
         self.result = None
+        self.pieces = []
         self.spec = spec
         self._start = start
         self._history = History(start if saved is None else saved)
@@ -79,6 +82,7 @@ class ImageSession(QObject):
         self.source = None
         self.cut = None
         self.result = None
+        self.pieces = []
         self._history = History(Steps())
         self._latest += 1
         self._timer.stop()
@@ -113,10 +117,10 @@ class ImageSession(QObject):
             self._history.redo()
             self._changed()
 
-    def final_pixels(self) -> np.ndarray | None:
-        """The result of the current steps, even if the preview isn't ready yet."""
+    def final_pieces(self) -> list[Piece]:
+        """What the current steps give, even if the preview isn't ready yet."""
         if self.source is None or self._result_number == self._latest:
-            return self.result
+            return self.pieces
         return apply_steps(self.source, self.steps, self.spec)
 
     def shut_down(self) -> None:
@@ -155,7 +159,12 @@ class ImageSession(QObject):
             key = (id(source), steps.background)
             if cut is None or self._cut_for != key:
                 cut = cut_out(source, steps)
-            result = finish(cut, steps, spec)
+            pieces = finish(cut, steps, spec)
+            if steps.sheet.enabled:
+                picture = contact_sheet(pieces, steps.sheet.columns)
+            else:
+                picture = pieces[0].pixels
+            result = (picture, pieces)
         except Exception as error:  # noqa: BLE001 - shown to the user instead
             problem = f"{type(error).__name__}: {error}"
         self._finished.emit(number, (key, cut), result, problem)
@@ -173,6 +182,6 @@ class ImageSession(QObject):
             self.failed.emit(problem)
             return
         self._cut_for, self.cut = made
-        self.result = result
+        self.result, self.pieces = result
         self._result_number = number
         self.result_ready.emit()

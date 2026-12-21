@@ -35,6 +35,7 @@ class ExportPanel(QWidget):
         super().__init__(parent)
         self._project: Project | None = None
         self._size: Size | None = None
+        self._cells = 0  # in the grid, or 0 if the image isn't split
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -102,10 +103,11 @@ class ExportPanel(QWidget):
         self._message.clear()
         self.refresh()
 
-    def set_size(self, size: Size) -> None:
-        """Show the size the saved image will have."""
-        if size != self._size:
+    def set_output(self, size: Size, cells: int) -> None:
+        """Show the size of what will be saved, and how many cells it has."""
+        if (size, cells) != (self._size, self._cells):
             self._size = size
+            self._cells = cells
             self.refresh()
 
     def set_type(self, asset_type: str) -> None:
@@ -132,6 +134,8 @@ class ExportPanel(QWidget):
             return
         width, height = self._size
         text = f"{width} x {height} pixels"
+        if self._cells:
+            text += " each"
         usual = self._project.asset_sizes[self.asset_type]
         if usual != self._size:
             text += (
@@ -140,10 +144,15 @@ class ExportPanel(QWidget):
             )
         self._size_label.setText(text)
         try:
-            self._id.setText(make_asset_id(self.asset_type, self.name.text()))
+            asset_id = make_asset_id(self.asset_type, self.name.text())
         except ProjectError as error:
             self.export_button.setToolTip(str(error))
             return
+        if self._cells:
+            digits = max(len(str(self._cells)), 2)
+            asset_id = f"{asset_id}_{1:0{digits}} to {self._cells:0{digits}}"
+        self._id.setText(asset_id)
+        self.export_button.setText("Save all assets" if self._cells else "Save asset")
         self.export_button.setEnabled(True)
         self.export_button.setToolTip(
             "Save the finished asset (Ctrl+S)."

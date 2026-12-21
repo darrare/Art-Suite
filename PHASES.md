@@ -11,9 +11,9 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 | 3. Background removal | Done |
 | 4. Basic export | Done |
 | 5. Resize and sharpen | Done |
-| 6. 9-slice frames | Not started |
-| 7. Handoff package | Not started |
-| 8. Sheet slicer and batch processing | Not started |
+| 6. Sheet slicer and batch processing | Done |
+| 7. 9-slice frames | Not started |
+| 8. Handoff package | Not started |
 | 9. Seamless tiles | Not started |
 
 ## Decisions that span phases
@@ -23,15 +23,17 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 **Processing order.** Tools always run in this order, whatever order I use them in:
 
 1. Background removal
-2. Straighten (frames)
-3. Trim
-4. Resize
-5. Sharpen
-6. Palette (pixel art), last so that sharpening can't introduce stray colours
+2. Split into cells (sheets)
+3. Straighten (frames)
+4. Trim
+5. Resize
+6. Sharpen
+7. Coloured border
+8. Palette (pixel art), last so that sharpening can't introduce stray colours
 
 Tile seam blending (phase 9) runs before the final palette step for the same reason.
 
-**Manifest layout.** Designed once, in phase 4, with a version number and room for frame and tile data. After phase 7 a game may be reading it, so ask before changing it.
+**Manifest layout.** Designed once, in phase 4, with a version number and room for frame and tile data. After phase 8 a game may be reading it, so ask before changing it.
 
 ## Phase 1: Setup and app shell
 
@@ -128,7 +130,27 @@ Done when:
 Try by hand:
 - Make the same subject at 16 and at 64, and judge both in the true-size preview
 
-## Phase 6: 9-slice frames
+## Phase 6: Sheet slicer and batch processing
+
+- Grid overlay with adjustable rows, columns, offset and cell inset, starting from the grid the image seems to have
+- Run each cell through background removal, resize and sharpen
+- Name cells automatically by number, such as `icon_ore_chunks_01` to `icon_ore_chunks_16`. Cells keep their number when others are empty.
+- Apply one image's saved steps to many images at once
+- Skip empty cells; warn before writing if artwork crosses a grid line or an asset would be replaced
+- Coloured border of adjustable thickness around the subject
+
+Needs from you:
+- A sheet of icons from Gemini
+
+Done when:
+- A 1024x1024 4x4 sheet exports 16 numbered, centred icons in one action
+- All 16 appear in the manifest, and earlier assets are still there
+- A border never gets cut off by the edge of a resized asset
+
+Try by hand:
+- Slice a sheet, add a black border, and save. Then move the grid until it cuts through an icon and check that you are warned.
+
+## Phase 7: 9-slice frames
 
 For panels, buttons and borders that must stretch without smearing wood grain or cracks.
 
@@ -150,10 +172,11 @@ Done when:
 Try by hand:
 - Drag the preview very wide and very tall, watching the corners and the wood grain
 
-## Phase 7: Handoff package
+## Phase 8: Handoff package
 
 - Generate `ASSETS.md` and `PROMPTS.md` as described in `CLAUDE.md`
-- Build the text per asset type, so phases 8 and 9 can extend it
+- Build the text per asset type, so phase 9 can extend it
+- Cover numbered sets from sheets. The game's Claude can't tell what `icon_ore_chunks_07` shows from its name, so each asset needs a short description that I can edit.
 - Optional `StyleBoxTexture` `.tres` for frames
 - "Send to game" button: copy the package into the Godot project folder with correct `res://` paths, showing what will be overwritten first
 
@@ -166,25 +189,6 @@ Done when:
 
 Try by hand:
 - Send the package to the test project, paste a prompt from `PROMPTS.md` into a new Claude session there, and run the scene
-
-## Phase 8: Sheet slicer and batch processing
-
-- Grid overlay (default 4x4) with adjustable rows, columns, offset and cell inset
-- Run each cell through background removal, resize and sharpen
-- Name cells from a pasted list of asset IDs
-- Apply one asset's saved steps to many images at once
-- Skip empty cells; warn about duplicate IDs or count mismatches before writing
-- Update the manifest, `ASSETS.md` and `PROMPTS.md` for everything exported
-
-Needs from you:
-- A 4x4 sheet of icons from Gemini, and a name for each icon
-
-Done when:
-- A 1024x1024 4x4 sheet exports 16 named, centred icons in one action
-- All 16 appear in the manifest and `ASSETS.md`, and earlier assets are still there
-
-Try by hand:
-- Slice a sheet, then try again with one name missing and with one name used twice
 
 ## Phase 9: Seamless tiles
 
@@ -209,6 +213,7 @@ Try by hand:
 Not planned. Ask before building any of these.
 
 - Colour adjustment and matching one asset's colours to another
-- Outlines and drop shadows
+- Drop shadows
+- Typing or pasting a separate name for each cell of a sheet
 - Manual pixel touch-up (eraser, pencil)
 - Character animation sheets with frame alignment and playback

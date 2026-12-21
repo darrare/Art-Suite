@@ -9,7 +9,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from core.background import BackgroundSettings, hex_to_rgb, remove_background
+from core.background import hex_to_rgb
+from core.outline import OutlineSettings, add_outline
 
 Size = tuple[int, int]
 
@@ -65,10 +66,15 @@ def output_size(settings: ResizeSettings, spec: OutputSpec, source: Size) -> Siz
 
 
 def finish_asset(
-    rgba: np.ndarray, settings: ResizeSettings, spec: OutputSpec
+    rgba: np.ndarray,
+    settings: ResizeSettings,
+    spec: OutputSpec,
+    outline: OutlineSettings = OutlineSettings(),
 ) -> np.ndarray:
-    """Trim, resize, sharpen and limit colours, in that order."""
+    """Trim, resize, sharpen, outline and limit colours, in that order."""
     result = rgba
+    # Shrink the subject a little so that its outline fits inside the asset.
+    settings = replace(settings, margin=settings.margin + outline.width)
     if settings.enabled:
         size = settings.size or spec.size
         if spec.pixel_art:
@@ -76,6 +82,7 @@ def finish_asset(
         else:
             result = _resize_smooth(rgba, settings, size)
     result = sharpen(result, settings.sharpen)
+    result = add_outline(result, outline, hard_edges=spec.pixel_art)
     if settings.enabled and spec.pixel_art:
         limit = settings.colour_limit or spec.max_colours
         if settings.colour_limit == 0 and spec.colours:
@@ -84,20 +91,6 @@ def finish_asset(
             result = limit_colours(result, limit)
     return result.copy() if result is rgba else result
 
-
-def looks_like_sheet(rgba: np.ndarray, background: BackgroundSettings) -> bool:
-    """Whether an image seems to hold a grid of separate pictures.
-
-    True if empty gaps run right across it, both between rows and columns. If no
-    background colour is known yet, it is guessed from the image's border.
-    """
-    if not background.colours:
-        background = replace(background, colours=_border_colours(rgba))
-    height, width = rgba.shape[:2]
-    scale = 128 / max(width, height, 128)
-    small = cv2.resize(rgba, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-    solid = remove_background(small, background)[..., 3] > 128
-    return all(_count_runs(solid.any(axis=axis)) >= 2 for axis in (0, 1))
 
 
 def sharpen(rgba: np.ndarray, strength: int) -> np.ndarray:
@@ -149,26 +142,6 @@ def limit_colours(rgba: np.ndarray, most: int) -> np.ndarray:
     result[visible, :3] = np.array(reduced.convert("RGB"))[0]
     return result
 
-
-def _border_colours(rgba: np.ndarray) -> tuple[str, ...]:
-    """The one or two colours that make up most of the border, if any do."""
-    border = np.concatenate([rgba[0], rgba[-1], rgba[:, 0], rgba[:, -1]])
-    border = border[border[:, 3] == 255][:, :3]
-    if len(border) == 0:
-        return ()
-    groups, index, counts = np.unique(
-        border // 16, axis=0, return_inverse=True, return_counts=True
-    )
-    top = np.argsort(-counts, kind="stable")[:2]
-    if counts[top].sum() < 0.6 * len(border):
-        return ()  # a texture or a scene, not a plain background
-    middles = [np.median(border[index.reshape(-1) == i], axis=0) for i in top]
-    return tuple("#{:02X}{:02X}{:02X}".format(*m.astype(int)) for m in middles)
-
-
-def _count_runs(line: np.ndarray, shortest: int = 4) -> int:
-    edges = np.flatnonzero(np.diff(np.concatenate([[0], line.astype(np.int8), [0]])))
-    return int(((edges[1::2] - edges[::2]) >= shortest).sum())
 
 
 def _to_lab(rgb: np.ndarray) -> np.ndarray:

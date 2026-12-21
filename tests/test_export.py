@@ -13,6 +13,7 @@ from core.export import (
     asset_exists,
     asset_path,
     export_asset,
+    export_assets,
     load_manifest,
     make_asset_id,
     suggest_name,
@@ -131,6 +132,28 @@ def test_damaged_manifest_stops_the_export(project: Project) -> None:
         export_asset(project, "icon", "icon_a", picture(2))
     assert manifest.read_text() == "{"
     assert asset_path(project, "icon_a").read_bytes() == before
+
+
+def test_several_assets_save_together(project: Project) -> None:
+    batch = [(f"icon_a_{n:02}", picture(n)) for n in range(1, 4)]
+    paths = export_assets(project, "icon", batch)
+    assert [path.name for path in paths] == [
+        "icon_a_01.png",
+        "icon_a_02.png",
+        "icon_a_03.png",
+    ]
+    assert list(load_manifest(project)["assets"]) == [name for name, _ in batch]
+    np.testing.assert_array_equal(load_image(paths[1]), batch[1][1])
+
+
+def test_a_bad_batch_saves_nothing(project: Project) -> None:
+    for batch in (
+        [("icon_a", picture(1)), ("icon_a", picture(2))],
+        [("icon_a", picture(1)), ("tile_b", picture(2))],
+    ):
+        with pytest.raises(ProjectError):
+            export_assets(project, "icon", batch)
+    assert not list(project.output_folder.rglob("*.png*"))
 
 
 def test_wrong_ids_are_refused(project: Project) -> None:

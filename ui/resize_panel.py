@@ -5,8 +5,10 @@ from __future__ import annotations
 from dataclasses import replace
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
@@ -19,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.outline import MAX_WIDTH, OutlineSettings
 from core.project import ASSET_TYPES
 from core.resize import OutputSpec, ResizeSettings
 from ui.background_panel import LabelledSlider
@@ -32,6 +35,7 @@ class ResizePanel(QScrollArea):
     """Edits the resize settings of the open image."""
 
     settings_changed = Signal(object, str)  # new settings, key for merging undo
+    outline_changed = Signal(object, str)
     type_changed = Signal(str)
     drag_ended = Signal()
     reset_requested = Signal()
@@ -39,6 +43,7 @@ class ResizePanel(QScrollArea):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._settings = ResizeSettings()
+        self._outline = OutlineSettings()
         self._spec = OutputSpec()
         self._showing = False  # True while displaying values, not editing them
         self.setWidgetResizable(True)
@@ -56,8 +61,8 @@ class ResizePanel(QScrollArea):
         self.enabled_box.toggled.connect(lambda on: self._change(enabled=on))
         layout.addWidget(self.enabled_box)
         self._sheet_hint = QLabel(
-            "This looks like a sheet of several images. Resizing would shrink the "
-            "whole sheet into one asset."
+            "This looks like a sheet of several images. Turn on splitting in the "
+            "Sheet tab, or the whole sheet will become one asset."
         )
         self._sheet_hint.setWordWrap(True)
         layout.addWidget(self._sheet_hint)
@@ -174,6 +179,25 @@ class ResizePanel(QScrollArea):
             )
             slider.released.connect(self.drag_ended)
 
+        outline_form = QFormLayout()
+        self.outline_width = QSpinBox()
+        self.outline_width.setRange(0, MAX_WIDTH)
+        self.outline_width.setSuffix(" px")
+        self.outline_width.setSpecialValueText("None")
+        self.outline_width.setToolTip(
+            "Draws a border around the subject's shape so it stands out. 1 to 3 "
+            "suits a 64 px icon. The subject shrinks slightly to make room."
+        )
+        self.outline_width.valueChanged.connect(
+            lambda v: self._change_outline("outline_width", width=v)
+        )
+        outline_form.addRow("Border", self.outline_width)
+        self.outline_colour = QPushButton()
+        self.outline_colour.setToolTip("Choose the border's colour.")
+        self.outline_colour.clicked.connect(self._choose_colour)
+        outline_form.addRow("Border colour", self.outline_colour)
+        layout.addLayout(outline_form)
+
         reset = QPushButton("Reset")
         reset.setToolTip("Go back to this tool's starting settings. Ctrl+Z undoes it.")
         reset.clicked.connect(self.reset_requested)
@@ -188,12 +212,40 @@ class ResizePanel(QScrollArea):
         # Wide enough for every row, so nothing is cut off on the right.
         scroll_bar = self.verticalScrollBar().sizeHint().width()
         self.setMinimumWidth(content.minimumSizeHint().width() + scroll_bar)
+        self.show_outline(self._outline)
+        self.show_sheet_hint(False)
         self.set_active(False)
 
-    def set_active(self, active: bool, is_sheet: bool = False) -> None:
+    def set_active(self, active: bool) -> None:
         """Turn the panel on for an open image, or off when there is none."""
         self.widget().setEnabled(active)
-        self._sheet_hint.setVisible(active and is_sheet)
+
+    def show_sheet_hint(self, visible: bool) -> None:
+        """Warn that a whole sheet is about to become one asset."""
+        self._sheet_hint.setVisible(visible)
+
+    def show_outline(self, outline: OutlineSettings) -> None:
+        """Display the border settings, such as after an undo."""
+        self._outline = outline
+        self._showing = True
+        self.outline_width.setValue(outline.width)
+        self._showing = False
+        pixmap = QPixmap(16, 16)
+        pixmap.fill(QColor(outline.colour))
+        self.outline_colour.setIcon(QIcon(pixmap))
+        self.outline_colour.setText(outline.colour)
+        self.outline_colour.setEnabled(outline.width > 0)
+
+    def _change_outline(self, key: str, **values: object) -> None:
+        if not self._showing:
+            self.outline_changed.emit(replace(self._outline, **values), key)
+
+    def _choose_colour(self) -> None:
+        chosen = QColorDialog.getColor(
+            QColor(self._outline.colour), self, "Border colour"
+        )
+        if chosen.isValid():
+            self._change_outline("", colour=chosen.name().upper())
 
     def show_settings(
         self, settings: ResizeSettings, spec: OutputSpec, asset_type: str

@@ -157,23 +157,46 @@ def export_asset(
     Raises:
         ProjectError: if the ID is invalid, or the files can't be read or written.
     """
-    if make_asset_id(asset_type, asset_id) != asset_id:
-        raise ProjectError(f"“{asset_id}” isn't a valid name for a {asset_type}.")
+    return export_assets(project, asset_type, [(asset_id, rgba)], frame, tile)[0]
+
+
+def export_assets(
+    project: Project,
+    asset_type: str,
+    assets: list[tuple[str, np.ndarray]],
+    frame: FrameData | None = None,
+    tile: TileData | None = None,
+) -> list[Path]:
+    """Save several assets of one type together.
+
+    Nothing is replaced until every new file has been written successfully.
+
+    Raises:
+        ProjectError: if an ID is invalid or used twice, or the files can't be
+            read or written.
+    """
+    for asset_id, _ in assets:
+        if make_asset_id(asset_type, asset_id) != asset_id:
+            raise ProjectError(f"“{asset_id}” isn't a valid name for a {asset_type}.")
+    if len({asset_id for asset_id, _ in assets}) != len(assets):
+        raise ProjectError("Two of these assets have the same name.")
     manifest = load_manifest(project)  # checked before anything is written
 
-    path = asset_path(project, asset_id)
-    height, width = rgba.shape[:2]
-    entry: dict[str, Any] = {
-        "type": asset_type,
-        "file": f"assets/{path.name}",
-        "width": width,
-        "height": height,
-    }
+    details: dict[str, Any] = {}
     if frame is not None:
-        entry["frame"] = asdict(frame)
+        details["frame"] = asdict(frame)
     if tile is not None:
-        entry["tile"] = asdict(tile)
-    manifest["assets"] = dict(sorted({**manifest["assets"], asset_id: entry}.items()))
+        details["tile"] = asdict(tile)
+    entries = dict(manifest["assets"])
+    for asset_id, rgba in assets:
+        entries[asset_id] = {
+            "type": asset_type,
+            "file": f"assets/{asset_id}.png",
+            "width": rgba.shape[1],
+            "height": rgba.shape[0],
+            **details,
+        }
+    manifest["assets"] = dict(sorted(entries.items()))
     manifest["project"] = {
         "name": project.name,
         "art_style": project.art_style.value,
@@ -182,18 +205,23 @@ def export_asset(
     }
 
     manifest_path = project.output_folder / MANIFEST_FILE
-    picture_part = path.with_suffix(".png.tmp")
-    manifest_part = manifest_path.with_suffix(".json.tmp")
+    parts: list[tuple[Path, Path]] = []
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        Image.fromarray(rgba).save(picture_part, format="PNG")
-        manifest_part.write_text(
+        (project.output_folder / "assets").mkdir(parents=True, exist_ok=True)
+        for asset_id, rgba in assets:
+            path = asset_path(project, asset_id)
+            parts.append((path.with_suffix(".png.tmp"), path))
+            Image.fromarray(rgba).save(parts[-1][0], format="PNG")
+        parts.append((manifest_path.with_suffix(".json.tmp"), manifest_path))
+        parts[-1][0].write_text(
             json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
-        os.replace(picture_part, path)
-        os.replace(manifest_part, manifest_path)
+        for part, path in parts:
+            os.replace(part, path)
     except OSError as error:
+        for part, _ in parts:
+            part.unlink(missing_ok=True)
         raise ProjectError(
-            f"“{asset_id}” couldn't be saved: {error.strerror}."
+            f"The assets couldn't be saved: {error.strerror}."
         ) from error
-    return path
+    return [path for _, path in parts[:-1]]

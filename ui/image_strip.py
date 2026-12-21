@@ -56,14 +56,19 @@ class ImageStrip(QListWidget):
             self.addItem(item)
         self._loader.start()
 
-    def mark(self, current: str | None, exported: dict[str, str]) -> None:
+    def mark(self, current: str | None, exported: dict[str, tuple[str, ...]]) -> None:
         """Highlight the open image and tick those already saved as assets."""
         for index in range(self.count()):
             item = self.item(index)
             name = Path(item.data(PATH_ROLE)[0]).name
-            asset_id = exported.get(name)
-            item.setText(f"✓ {name}" if asset_id else name)
-            item.setToolTip(f"{name}\nSaved as {asset_id}" if asset_id else name)
+            saved = exported.get(name, ())
+            item.setText(f"✓ {name}" if saved else name)
+            tip = name
+            if len(saved) == 1:
+                tip += f"\nSaved as {saved[0]}"
+            elif saved:
+                tip += f"\nSaved as {len(saved)} assets, {saved[0]} to {saved[-1]}"
+            item.setToolTip(tip)
             item.setSelected(name == current)
 
     def _chosen(self, item: QListWidgetItem) -> None:
