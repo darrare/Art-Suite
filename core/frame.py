@@ -364,6 +364,12 @@ def trial_sizes(width: int, height: int) -> dict[str, tuple[int, int]]:
     }
 
 
+def smallest_size(guides: Guides) -> tuple[int, int]:
+    """The smallest a game can draw a frame: its corners side by side."""
+    left, top, right, bottom = guides
+    return max(left + right, 1), max(top + bottom, 1)
+
+
 def stretch_frame(
     rgba: np.ndarray,
     guides: Guides,
@@ -380,8 +386,8 @@ def stretch_frame(
     """
     height, width = rgba.shape[:2]
     left, top, right, bottom = guides
-    new_width = max(size[0], left + right + 1)
-    new_height = max(size[1], top + bottom + 1)
+    least = smallest_size(guides)
+    new_width, new_height = max(size[0], least[0]), max(size[1], least[1])
     xs = _source_positions(new_width, width, left, right, horizontal)
     ys = _source_positions(new_height, height, top, bottom, vertical)
     if smooth:
@@ -407,7 +413,8 @@ def _source_positions(
 ) -> np.ndarray:
     """Where each drawn pixel's centre falls on the source, along one axis."""
     pixel = np.arange(drawn) + 0.5
-    room, length = drawn - before - after, source - before - after
+    room = max(drawn - before - after, 1)  # at the smallest size there is no middle
+    length = source - before - after
     offset = pixel - before
     if mode == STRETCH:
         middle = offset / room * length

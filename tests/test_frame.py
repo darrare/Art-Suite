@@ -14,6 +14,7 @@ from core.frame import (
     guess_guides,
     guides_to_fractions,
     prepare_frame,
+    smallest_size,
     stretch_frame,
     turn,
 )
@@ -99,7 +100,7 @@ def test_corners_are_never_distorted() -> None:
             )
             ready, found = prepare_frame(noise, settings, False)
             assert found == guides
-            for size in ((33, 29), (70, 60), (400, 90), (75, 300), (333, 333)):
+            for size in (smallest_size(guides), (33, 29), (70, 60), (400, 90), (75, 300), (333, 333)):
                 for smooth in (True, False):
                     drawn = stretch_frame(
                         ready, guides, horizontal, vertical, size, True, smooth
@@ -135,6 +136,13 @@ def test_repeated_sides_join_up() -> None:
     assert abs(side[0] - side[-1]) <= 2 < abs(int(ramp[0]) - int(ramp[-1]))
     pixel, _ = prepare_frame(frame, settings, True)
     assert np.array_equal(pixel, frame)  # pixel art never gets mixed colours
+
+
+def test_smallest_size_is_only_corners() -> None:
+    assert smallest_size((48, 47, 49, 55)) == (97, 102)  # as Godot 4.8 reports
+    frame = make_frame()
+    drawn = stretch_frame(frame, (16, 16, 16, 16), TILE, TILE_FIT, (5, 5))
+    assert drawn.shape == (32, 32, 4)
 
 
 def test_middle_choices() -> None:
