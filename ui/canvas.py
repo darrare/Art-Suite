@@ -130,8 +130,11 @@ class Canvas(QGraphicsView):
         self.fit_to_view()
 
     def update_image(self, rgba: np.ndarray) -> None:
-        """Show changed pixels without moving the view."""
+        """Show changed pixels. The view only moves if the image size changed."""
+        before = self._item.pixmap().size()
         self._item.setPixmap(array_to_pixmap(rgba))
+        if self._item.pixmap().size() != before:
+            self.fit_to_view()
 
     def set_picking(self, picking: bool) -> None:
         """Turn reporting of clicked image pixels on or off."""

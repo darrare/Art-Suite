@@ -6,7 +6,8 @@ import pytest
 
 from core.background import BackgroundSettings
 from core.project import PRESETS, Project, ProjectError, create_project
-from core.steps import History, ImageRecord, Steps, load_records, save_records
+from core.resize import OutputSpec, ResizeSettings
+from core.steps import History, ImageRecord, Steps, load_records, output_spec, save_records
 
 
 def steps(tolerance: int) -> Steps:
@@ -23,7 +24,8 @@ def test_steps_survive_save_and_load(project: Project) -> None:
     images = {
         "ring.png": ImageRecord(
             Steps(
-                BackgroundSettings(("#FF00FF", "#CCCCCC"), 20, 0, 80, False, ((3, 4),))
+                BackgroundSettings(("#FF00FF", "#CCCCCC"), 20, 0, 80, False, ((3, 4),)),
+                ResizeSettings(True, (48, 96), False, 2, "bottom", 7.5, 10, 20, 35, 8),
             ),
             "sprite",
             "Gold ring",
@@ -42,6 +44,8 @@ def test_steps_survive_save_and_load(project: Project) -> None:
         "[]",
         '{"version": 1, "images": {"a": {"background": {"tolerance": 900}}}}',
         '{"version": 1, "images": {"a": {"background": {"colours": ["red"]}}}}',
+        '{"version": 1, "images": {"a": {"resize": {"size": [0, 5]}}}}',
+        '{"version": 1, "images": {"a": {"resize": {"align": "left"}}}}',
     ],
 )
 def test_damaged_file_is_reported_and_kept(project: Project, content: str) -> None:
@@ -50,6 +54,20 @@ def test_damaged_file_is_reported_and_kept(project: Project, content: str) -> No
     with pytest.raises(ProjectError, match="damaged"):
         load_records(project)
     assert path.read_text() == content
+
+
+def test_images_saved_before_resizing_existed_stay_full_size(
+    project: Project,
+) -> None:
+    (project.folder / "steps.json").write_text(
+        '{"version": 1, "images": {"a.png": {"background": {}}}}'
+    )
+    assert not load_records(project)["a.png"].steps.resize.enabled
+
+
+def test_spec_follows_the_project(project: Project) -> None:
+    project.palette.max_colours = 12
+    assert output_spec(project, "sprite") == OutputSpec((32, 32), True, (), 12)
 
 
 def test_undo_and_redo() -> None:

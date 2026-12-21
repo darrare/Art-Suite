@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -51,6 +52,8 @@ NO_PALETTE, LIMIT, FIXED = range(3)
 class SizeEdit(QWidget):
     """A width and height in pixels."""
 
+    size_changed = Signal()
+
     def __init__(self, tip: str) -> None:
         super().__init__()
         layout = QHBoxLayout(self)
@@ -60,6 +63,7 @@ class SizeEdit(QWidget):
             box.setRange(1, MAX_SIZE)
             box.setSuffix(" px")
             box.setToolTip(f"{side}. {tip}")
+            box.valueChanged.connect(self.size_changed)
         layout.addWidget(self._width, 1)
         layout.addWidget(QLabel("x"))
         layout.addWidget(self._height, 1)

@@ -102,6 +102,16 @@ class ExportPanel(QWidget):
         self._message.clear()
         self.refresh()
 
+    def set_size(self, size: Size) -> None:
+        """Show the size the saved image will have."""
+        if size != self._size:
+            self._size = size
+            self.refresh()
+
+    def set_type(self, asset_type: str) -> None:
+        """Follow a type chosen in another panel."""
+        self.type_choice.setCurrentIndex(ASSET_TYPES.index(asset_type))
+
     def show_message(self, text: str) -> None:
         """Say what happened after saving."""
         self._message.setText(text)
@@ -136,7 +146,7 @@ class ExportPanel(QWidget):
             return
         self.export_button.setEnabled(True)
         self.export_button.setToolTip(
-            "Save the image as shown, with the changes applied (Ctrl+E)."
+            "Save the finished asset (Ctrl+S)."
         )
 
     def _edited(self) -> None:

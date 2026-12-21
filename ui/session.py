@@ -7,7 +7,9 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from core.steps import History, Steps, apply_steps
+from core.background import BackgroundSettings
+from core.resize import OutputSpec
+from core.steps import History, Steps, apply_steps, cut_out, finish
 
 PREVIEW_DELAY_MS = 50
 
@@ -18,12 +20,15 @@ class ImageSession(QObject):
     steps_changed = Signal()
     result_ready = Signal()
     failed = Signal(str)
-    _finished = Signal(int, object, str)
+    _finished = Signal(int, object, object, str)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.source: np.ndarray | None = None
-        self.result: np.ndarray | None = None
+        self.cut: np.ndarray | None = None  # full size, background removed
+        self.result: np.ndarray | None = None  # the finished asset
+        self.spec = OutputSpec()
+        self._cut_for: tuple[int, BackgroundSettings] | None = None
         self._start = Steps()
         self._history = History(self._start)
         self._latest = 0  # number of the newest request; older results are dropped
@@ -43,6 +48,11 @@ class ImageSession(QObject):
         return self._history.current
 
     @property
+    def start(self) -> Steps:
+        """The steps this image began with, which Reset returns to."""
+        return self._start
+
+    @property
     def can_undo(self) -> bool:
         """Whether there is a change to undo."""
         return self.source is not None and self._history.can_undo
@@ -52,10 +62,14 @@ class ImageSession(QObject):
         """Whether there is an undone change to bring back."""
         return self.source is not None and self._history.can_redo
 
-    def open(self, source: np.ndarray, start: Steps, saved: Steps | None) -> None:
+    def open(
+        self, source: np.ndarray, start: Steps, saved: Steps | None, spec: OutputSpec
+    ) -> None:
         """Begin work on an image. Reset returns to ``start``."""
         self.source = source
+        self.cut = None
         self.result = None
+        self.spec = spec
         self._start = start
         self._history = History(start if saved is None else saved)
         self._changed()
@@ -63,6 +77,7 @@ class ImageSession(QObject):
     def close_image(self) -> None:
         """Stop working on the current image."""
         self.source = None
+        self.cut = None
         self.result = None
         self._history = History(Steps())
         self._latest += 1
@@ -74,6 +89,13 @@ class ImageSession(QObject):
         if self.source is not None and steps != self.steps:
             self._history.push(steps, merge_key)
             self._changed()
+
+    def set_spec(self, spec: OutputSpec) -> None:
+        """Follow a changed asset type or project setting. Not an undo step."""
+        if spec != self.spec:
+            self.spec = spec
+            if self.source is not None:
+                self._changed()
 
     def end_merge(self) -> None:
         """Finish a slider drag, so the next one is undone separately."""
@@ -91,15 +113,11 @@ class ImageSession(QObject):
             self._history.redo()
             self._changed()
 
-    def reset(self) -> None:
-        """Go back to the starting settings. This can be undone."""
-        self.change(self._start)
-
     def final_pixels(self) -> np.ndarray | None:
         """The result of the current steps, even if the preview isn't ready yet."""
         if self.source is None or self._result_number == self._latest:
             return self.result
-        return apply_steps(self.source, self.steps)
+        return apply_steps(self.source, self.steps, self.spec)
 
     def shut_down(self) -> None:
         """Wait for background work to end before the app closes."""
@@ -119,16 +137,32 @@ class ImageSession(QObject):
             self._waiting = True  # only the newest settings are worth running
             return
         self._busy = True
-        self._pool.submit(self._run, self._latest, self.source, self.steps)
+        self._pool.submit(
+            self._run, self._latest, self.source, self.cut, self.steps, self.spec
+        )
 
-    def _run(self, number: int, source: np.ndarray, steps: Steps) -> None:
+    def _run(
+        self,
+        number: int,
+        source: np.ndarray,
+        cut: np.ndarray | None,
+        steps: Steps,
+        spec: OutputSpec,
+    ) -> None:
+        result, problem = None, ""
         try:
-            result, problem = apply_steps(source, steps), ""
+            # Removing the background is the slow part, so reuse it if it's current.
+            key = (id(source), steps.background)
+            if cut is None or self._cut_for != key:
+                cut = cut_out(source, steps)
+            result = finish(cut, steps, spec)
         except Exception as error:  # noqa: BLE001 - shown to the user instead
-            result, problem = None, f"{type(error).__name__}: {error}"
-        self._finished.emit(number, result, problem)
+            problem = f"{type(error).__name__}: {error}"
+        self._finished.emit(number, (key, cut), result, problem)
 
-    def _job_done(self, number: int, result: object, problem: str) -> None:
+    def _job_done(
+        self, number: int, made: object, result: object, problem: str
+    ) -> None:
         self._busy = False
         if self._waiting:
             self._waiting = False
@@ -138,6 +172,7 @@ class ImageSession(QObject):
         if problem:
             self.failed.emit(problem)
             return
+        self._cut_for, self.cut = made
         self.result = result
         self._result_number = number
         self.result_ready.emit()

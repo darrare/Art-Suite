@@ -43,18 +43,22 @@ from core.project import (
     save_project,
 )
 from core.prompts import BACKGROUND_COLOURS
-from core.steps import ImageRecord, Steps, load_records, save_records
+from core.resize import OutputSpec, ResizeSettings, looks_like_sheet, output_size
+from core.steps import ImageRecord, Steps, load_records, output_spec, save_records
 from ui.background_panel import BackgroundPanel
 from ui.canvas import WHEEL_STEP, Canvas
 from ui.export_panel import ExportPanel
 from ui.image_strip import ImageStrip
-from ui.panels import ImageInfoPanel, ViewPanel
+from ui.panels import CUT, FINISHED, ORIGINAL, ImageInfoPanel, ViewPanel
 from ui.project_dialog import ProjectDialog
 from ui.prompt_panel import PromptPanel
+from ui.resize_panel import ResizePanel
 from ui.session import ImageSession
+from ui.true_size import TrueSizeView
 
 LAST_PROJECT = "last_project"
 SAVE_DELAY_MS = 500
+PAINTED_SHARPEN = 35  # brings back what shrinking to about 64 px softens
 
 
 def _dropped_files(mime: QMimeData) -> list[Path]:
@@ -100,6 +104,9 @@ class MainWindow(QMainWindow):
 
         self.background_panel = BackgroundPanel()
         self.background_dock = self.add_panel("Remove background", self.background_panel)
+        self.resize_panel = ResizePanel()
+        resize_dock = self.add_panel("Resize", self.resize_panel)
+        self.true_size = TrueSizeView()
         self._connect_session()
         self.export_panel = ExportPanel()
         self.export_panel.details_changed.connect(self._asset_details_changed)
@@ -123,6 +130,9 @@ class MainWindow(QMainWindow):
         images_dock = self.add_panel(
             "Project images", self.image_strip, Qt.DockWidgetArea.BottomDockWidgetArea
         )
+        true_size_dock = self.add_panel(
+            "In-game size", self.true_size, Qt.DockWidgetArea.BottomDockWidgetArea
+        )
         self.setCorner(
             Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea
         )
@@ -130,12 +140,25 @@ class MainWindow(QMainWindow):
             Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea
         )
 
-        self.tabifyDockWidget(self.background_dock, export_dock)
+        self.tabifyDockWidget(self.background_dock, resize_dock)
+        self.tabifyDockWidget(resize_dock, export_dock)
         self.background_dock.raise_()
+        # Background removal is judged at full size, the other tools on the result.
+        for dock, stage in (
+            (self.background_dock, CUT),
+            (resize_dock, FINISHED),
+            (export_dock, FINISHED),
+        ):
+            dock.visibilityChanged.connect(
+                lambda visible, shown=stage: visible and self.view_panel.set_stage(shown)
+            )
         self.resizeDocks(
             [self.view_dock, self.background_dock], [230, 480], Qt.Orientation.Vertical
         )
         self.resizeDocks([images_dock], [140], Qt.Orientation.Vertical)
+        self.resizeDocks(
+            [images_dock, true_size_dock], [420, 200], Qt.Orientation.Horizontal
+        )
         self._update_title()
         self._steps_changed()
         self.statusBar().showMessage(
@@ -162,12 +185,22 @@ class MainWindow(QMainWindow):
         session, panel = self.session, self.background_panel
         panel.settings_changed.connect(self._background_changed)
         panel.drag_ended.connect(session.end_merge)
-        panel.reset_requested.connect(session.reset)
-        panel.picking_changed.connect(self.canvas.set_picking)
+        panel.reset_requested.connect(
+            lambda: self._background_changed(session.start.background, "")
+        )
+        panel.picking_changed.connect(self._picking_changed)
+        self.resize_panel.settings_changed.connect(self._resize_changed)
+        self.resize_panel.drag_ended.connect(session.end_merge)
+        self.resize_panel.reset_requested.connect(
+            lambda: self._resize_changed(session.start.resize, "")
+        )
+        self.resize_panel.type_changed.connect(
+            lambda kind: self.export_panel.set_type(kind)
+        )
         self.canvas.image_clicked.connect(panel.image_clicked)
-        self.view_panel.original_toggled.connect(self._show_pixels)
+        self.view_panel.stage_changed.connect(self._stage_changed)
         session.steps_changed.connect(self._steps_changed)
-        session.result_ready.connect(self._show_pixels)
+        session.result_ready.connect(self._result_ready)
         session.failed.connect(
             lambda problem: self.statusBar().showMessage(
                 f"The preview couldn't be updated ({problem})."
@@ -179,8 +212,37 @@ class MainWindow(QMainWindow):
             replace(self.session.steps, background=settings), key or None
         )
 
+    def _resize_changed(self, settings: ResizeSettings, key: str) -> None:
+        self.session.change(replace(self.session.steps, resize=settings), key or None)
+
+    def _picking_changed(self, picking: bool) -> None:
+        # Clicked points belong to the full-size image, so show that.
+        if picking and self.view_panel.stage == FINISHED:
+            self.view_panel.set_stage(CUT)
+        self.canvas.set_picking(picking)
+
+    def _stage_changed(self) -> None:
+        if self.view_panel.stage == FINISHED:
+            self.background_panel.set_mode(None)
+        self._show_pixels()
+
+    def _spec(self) -> OutputSpec:
+        """What the project asks of the open image's asset type."""
+        if self.project is None:
+            return OutputSpec()
+        return output_spec(self.project, self._record().asset_type)
+
     def _steps_changed(self) -> None:
-        self.background_panel.show_settings(self.session.steps.background)
+        steps = self.session.steps
+        self.background_panel.show_settings(steps.background)
+        self.resize_panel.show_settings(
+            steps.resize, self.session.spec, self._record().asset_type
+        )
+        if self.session.source is not None:
+            height, width = self.session.source.shape[:2]
+            self.export_panel.set_size(
+                output_size(steps.resize, self.session.spec, (width, height))
+            )
         self._undo_action.setEnabled(self.session.can_undo)
         self._redo_action.setEnabled(self.session.can_redo)
         if self.project is None or self._image_name is None:
@@ -199,10 +261,17 @@ class MainWindow(QMainWindow):
             self._records[self._image_name] = record
             self._save_soon()
 
+    def _result_ready(self) -> None:
+        self._show_pixels()
+        self.true_size.show_asset(self.session.result)
+
     def _show_pixels(self) -> None:
-        """Show the result, or the original while comparing."""
-        original = self.view_panel.show_original.isChecked()
-        pixels = self.session.source if original else self.session.result
+        """Show the chosen version of the image."""
+        pixels = {
+            ORIGINAL: self.session.source,
+            CUT: self.session.cut,
+            FINISHED: self.session.result,
+        }[self.view_panel.stage]
         if pixels is not None:
             self.canvas.update_image(pixels)
 
@@ -212,6 +281,8 @@ class MainWindow(QMainWindow):
         self._update_record(
             replace(self._record(), asset_type=asset_type, asset_name=name)
         )
+        self.session.set_spec(self._spec())
+        self._steps_changed()  # so both panels show the same type
 
     def _export(self) -> None:
         if self.project is None or self._image_name is None:
@@ -288,6 +359,8 @@ class MainWindow(QMainWindow):
         self._image_name = None
         self.session.close_image()
         self.background_panel.set_image(None)
+        self.resize_panel.set_active(False)
+        self.true_size.show_asset(None)
         self.canvas.clear_image()
         self.info_panel.clear()
         self.export_panel.show_asset(project, None)
@@ -310,6 +383,7 @@ class MainWindow(QMainWindow):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.prompt_panel.refresh()
             self.export_panel.refresh()
+            self.session.set_spec(self._spec())
             self._update_title()
 
     def _list_projects(self) -> None:
@@ -370,17 +444,22 @@ class MainWindow(QMainWindow):
             return False
         height, width = rgba.shape[:2]
         self._image_name = path.name
-        self.view_panel.show_original.setChecked(False)
+        if self.view_panel.stage == ORIGINAL:
+            self.view_panel.toggle_original()
         self.canvas.set_image(rgba)
         self.background_panel.set_image(rgba)
         saved = self._records.get(path.name)
-        self.session.open(
-            rgba, self._starting_steps(rgba), saved.steps if saved else None
-        )
         record = self._record()
         self.export_panel.show_asset(
             self.project, (width, height), record.asset_type, record.asset_name
         )
+        start = self._starting_steps(rgba)
+        is_sheet = looks_like_sheet(rgba, start.background)
+        if self.project is not None and not is_sheet:
+            sharpening = 0 if self._spec().pixel_art else PAINTED_SHARPEN
+            start = replace(start, resize=ResizeSettings(True, sharpen=sharpening))
+        self.resize_panel.set_active(True, is_sheet)
+        self.session.open(rgba, start, saved.steps if saved else None, self._spec())
         self._refresh_images()
         self.info_panel.show_image(path.name, width, height, has_transparency(rgba))
         self._update_title()
@@ -422,6 +501,10 @@ class MainWindow(QMainWindow):
             requested = BACKGROUND_COLOURS.get(self.project.prompts.background)
         return Steps(BackgroundSettings(suggest_colours(rgba, requested)))
 
+    def _toggle_original(self) -> None:
+        """Switch between the original and the current view."""
+        self.view_panel.toggle_original()
+
     def _build_actions(self) -> None:
         self._undo_action = self._add_action(
             self._edit_menu, "&Undo", QKeySequence("Ctrl+Z"), self.session.undo
@@ -437,7 +520,7 @@ class MainWindow(QMainWindow):
             self._file_menu, "&Open image...", QKeySequence("Ctrl+O"), self._choose_image
         )
         self._add_action(
-            self._file_menu, "&Save asset", QKeySequence("Ctrl+E"), self._export
+            self._file_menu, "&Save asset", QKeySequence("Ctrl+S"), self._export
         )
         self._file_menu.addSeparator()
         self._add_action(self._file_menu, "E&xit", QKeySequence("Ctrl+Q"), self.close)
@@ -469,7 +552,7 @@ class MainWindow(QMainWindow):
             view,
             "Show &original",
             QKeySequence("Ctrl+B"),
-            lambda: self.view_panel.show_original.toggle(),
+            self._toggle_original,
         )
         zoom_in = self._add_action(
             view,

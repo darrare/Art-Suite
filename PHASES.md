@@ -10,7 +10,7 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 | 2. Projects and prompts | Done |
 | 3. Background removal | Done |
 | 4. Basic export | Done |
-| 5. Resize and sharpen | Not started |
+| 5. Resize and sharpen | Done |
 | 6. 9-slice frames | Not started |
 | 7. Handoff package | Not started |
 | 8. Sheet slicer and batch processing | Not started |

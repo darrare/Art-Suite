@@ -5,7 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
-    QCheckBox,
+    QComboBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -16,6 +16,13 @@ from PySide6.QtWidgets import (
 )
 
 from ui.canvas import CanvasBackground
+
+FINISHED, CUT, ORIGINAL = "finished", "cut", "original"
+STAGE_LABELS = {
+    FINISHED: "Finished asset",
+    CUT: "Full size, background removed",
+    ORIGINAL: "Original image",
+}
 
 BACKGROUND_TIPS = {
     CanvasBackground.CHECKERBOARD: "Shows clearly which parts are see-through.",
@@ -30,7 +37,7 @@ class ViewPanel(QWidget):
     background_changed = Signal(CanvasBackground)
     fit_requested = Signal()
     actual_size_requested = Signal()
-    original_toggled = Signal(bool)
+    stage_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -67,13 +74,34 @@ class ViewPanel(QWidget):
         row.addWidget(actual)
         layout.addLayout(row)
 
-        self.show_original = QCheckBox("Show original")
-        self.show_original.setToolTip(
-            "Compare with the image before any changes (Ctrl+B)."
+        self.stage_choice = QComboBox()
+        self.stage_choice.setToolTip(
+            "What the main view shows. Ctrl+B switches to the original and back. "
+            "Saving always uses the finished asset."
         )
-        self.show_original.toggled.connect(self.original_toggled)
-        layout.addWidget(self.show_original)
+        for stage, label in STAGE_LABELS.items():
+            self.stage_choice.addItem(label, stage)
+        self._before_original = FINISHED
+        self.stage_choice.currentIndexChanged.connect(self.stage_changed)
+        layout.addWidget(self.stage_choice)
         layout.addStretch()
+
+    @property
+    def stage(self) -> str:
+        """Which version of the image to show."""
+        return self.stage_choice.currentData()
+
+    def set_stage(self, stage: str) -> None:
+        """Choose which version of the image to show."""
+        self.stage_choice.setCurrentIndex(self.stage_choice.findData(stage))
+
+    def toggle_original(self) -> None:
+        """Switch between the original and what was shown before it."""
+        if self.stage == ORIGINAL:
+            self.set_stage(self._before_original)
+        else:
+            self._before_original = self.stage
+            self.set_stage(ORIGINAL)
 
     def show_zoom(self, zoom: float) -> None:
         """Display the current zoom as a percentage."""
