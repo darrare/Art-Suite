@@ -232,19 +232,20 @@ def export_asset(
     Raises:
         ProjectError: if the ID is invalid, or the files can't be read or written.
     """
-    return export_assets(project, asset_type, [(asset_id, rgba)], frame, tile)[0]
+    frames = None if frame is None else {asset_id: frame}
+    return export_assets(project, asset_type, [(asset_id, rgba)], frames, tile)[0]
 
 
 def export_assets(
     project: Project,
     asset_type: str,
     assets: list[tuple[str, np.ndarray]],
-    frame: FrameData | None = None,
+    frames: dict[str, FrameData] | None = None,
     tile: TileData | None = None,
 ) -> list[Path]:
     """Save several assets of one type together.
 
-    Nothing is replaced until every new file has been written successfully.
+    ``frames`` says how assets stretch, by ID. Nothing is replaced until every new file has been written successfully.
 
     Raises:
         ProjectError: if an ID is invalid or used twice, or the files can't be
@@ -257,11 +258,6 @@ def export_assets(
         raise ProjectError("Two of these assets have the same name.")
     manifest = load_manifest(project)  # checked before anything is written
 
-    details: dict[str, Any] = {}
-    if frame is not None:
-        details["frame"] = asdict(frame)
-    if tile is not None:
-        details["tile"] = asdict(tile)
     entries = dict(manifest["assets"])
     for asset_id, rgba in assets:
         entries[asset_id] = {
@@ -269,8 +265,11 @@ def export_assets(
             "file": f"assets/{asset_id}.png",
             "width": rgba.shape[1],
             "height": rgba.shape[0],
-            **details,
         }
+        if frames and asset_id in frames:
+            entries[asset_id]["frame"] = asdict(frames[asset_id])
+        if tile is not None:
+            entries[asset_id]["tile"] = asdict(tile)
     manifest["assets"] = dict(sorted(entries.items()))
     manifest["project"] = {
         "name": project.name,

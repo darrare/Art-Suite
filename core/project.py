@@ -61,6 +61,17 @@ def default_asset_sizes(base_unit: int) -> dict[str, Size]:
     }
 
 
+def is_usual_size(asset_type: str, size: Size, usual: Size) -> bool:
+    """Whether an asset has its project's size for its type.
+
+    A frame keeps its own proportions, so it only has to fill one direction.
+    """
+    if asset_type != "frame":
+        return size == usual
+    fits = size[0] <= usual[0] and size[1] <= usual[1]
+    return fits and (size[0] == usual[0] or size[1] == usual[1])
+
+
 @dataclass
 class Palette:
     """Optional colour rules: a limit, or a fixed list of ``#RRGGBB`` colours."""

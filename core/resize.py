@@ -56,6 +56,7 @@ class OutputSpec:
     pixel_art: bool = False
     colours: tuple[str, ...] = ()
     max_colours: int | None = None
+    is_frame: bool = False  # frames end at their own edges, with no empty space
 
 
 def output_size(settings: ResizeSettings, spec: OutputSpec, source: Size) -> Size:
@@ -78,9 +79,9 @@ def finish_asset(
     if settings.enabled:
         size = settings.size or spec.size
         if spec.pixel_art:
-            result = _resize_pixel_art(rgba, settings, size)
+            result = _resize_pixel_art(rgba, settings, size, spec.is_frame)
         else:
-            result = _resize_smooth(rgba, settings, size)
+            result = _resize_smooth(rgba, settings, size, spec.is_frame)
     result = sharpen(result, settings.sharpen)
     result = add_outline(result, outline, hard_edges=spec.pixel_art)
     if settings.enabled and spec.pixel_art:
@@ -167,8 +168,12 @@ def _room(size: Size, margin: int) -> tuple[int, int, int]:
     return size[0] - 2 * margin, size[1] - 2 * margin, margin
 
 
-def _place(part: np.ndarray, size: Size, margin: int, align: str) -> np.ndarray:
+def _place(
+    part: np.ndarray, size: Size, margin: int, align: str, tight: bool
+) -> np.ndarray:
     height, width = part.shape[:2]
+    if tight:
+        size = (width + 2 * margin, height + 2 * margin)
     left = (size[0] - width) // 2
     top = size[1] - margin - height if align == "bottom" else (size[1] - height) // 2
     canvas = np.zeros((size[1], size[0], 4), np.uint8)
@@ -177,7 +182,7 @@ def _place(part: np.ndarray, size: Size, margin: int, align: str) -> np.ndarray:
 
 
 def _resize_smooth(
-    rgba: np.ndarray, settings: ResizeSettings, size: Size
+    rgba: np.ndarray, settings: ResizeSettings, size: Size, tight: bool = False
 ) -> np.ndarray:
     box = _content_box(rgba, settings.trim)
     if box is None:
@@ -204,11 +209,11 @@ def _resize_smooth(
     result[..., :3] = np.clip(np.rint(colour), 0, 255)
     result[..., 3] = np.rint(cover * 255)
     result[cover == 0] = 0
-    return _place(result, size, margin, settings.align)
+    return _place(result, size, margin, settings.align, tight)
 
 
 def _resize_pixel_art(
-    rgba: np.ndarray, settings: ResizeSettings, size: Size
+    rgba: np.ndarray, settings: ResizeSettings, size: Size, tight: bool = False
 ) -> np.ndarray:
     box = _content_box(rgba, settings.trim)
     if box is None:
@@ -231,7 +236,7 @@ def _resize_pixel_art(
     result = np.zeros((rows, columns, 4), np.uint8)
     for row in range(rows):
         result[row] = _typical_colours(rgba, xs, ys[row])
-    return _place(result, size, margin, settings.align)
+    return _place(result, size, margin, settings.align, tight)
 
 
 def _typical_colours(rgba: np.ndarray, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:

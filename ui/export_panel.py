@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.export import make_asset_id
-from core.project import ASSET_TYPES, Project, ProjectError, Size
+from core.project import ASSET_TYPES, Project, ProjectError, Size, is_usual_size
 
 TYPE_LABELS = {
     "icon": "Icon",
@@ -145,7 +145,7 @@ class ExportPanel(QWidget):
         if self._cells:
             text += " each"
         usual = self._project.asset_sizes[self.asset_type]
-        if usual != self._size:
+        if not is_usual_size(self.asset_type, self._size, usual):
             text += (
                 f". This project's {self.asset_type}s are usually "
                 f"{usual[0]} x {usual[1]}."

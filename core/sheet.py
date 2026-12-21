@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from core.background import BackgroundSettings, remove_background
+from core.frame import Guides
 
 MAX_CELLS = 16  # rows or columns
 GAP = 4  # pixels between images in the combined preview
@@ -40,12 +41,15 @@ class Piece:
     """One image to save. ``number`` counts cells from 1, or is None if unsplit.
 
     ``pixels`` is None for an empty cell. ``is_cut`` means the artwork runs into
-    the edge of its cell, so part of it is probably missing.
+    the edge of its cell, so part of it is probably missing. Frames also carry the
+    ``guides`` they stretch by and the ``angle`` they were turned.
     """
 
     pixels: np.ndarray | None
     number: int | None = None
     is_cut: bool = False
+    guides: Guides | None = None
+    angle: float = 0.0
 
 
 def cell_boxes(settings: SheetSettings, width: int, height: int) -> list[Box]:

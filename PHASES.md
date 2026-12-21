@@ -12,7 +12,7 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 | 4. Basic export | Done |
 | 5. Resize and sharpen | Done |
 | 6. Sheet slicer and batch processing | Done |
-| 7. 9-slice frames | Not started |
+| 7. 9-slice frames | Built, needs a try on a real Gemini frame |
 | 8. Handoff package | Not started |
 | 9. Seamless tiles | Not started |
 
@@ -154,6 +154,8 @@ Try by hand:
 
 ## Phase 7: 9-slice frames
 
+**Built.** Checked with a computer-made crooked wooden frame and real Godot 4.8 renders. Still to be tried on a real Gemini frame.
+
 For panels, buttons and borders that must stretch without smearing wood grain or cracks.
 
 - Small rotate and straighten control, for frames that come out crooked
@@ -180,6 +182,7 @@ Try by hand:
 - Build the text per asset type, so phase 9 can extend it
 - Cover numbered sets from sheets. The game's Claude can't tell what `icon_ore_chunks_07` shows from its name, so each asset needs a short description that I can edit.
 - Optional `StyleBoxTexture` `.tres` for frames
+- "Publish" button in the output review window: zip the package, ready to hand over
 - "Send to game" button: copy the package into the Godot project folder with correct `res://` paths, showing what will be overwritten first
 
 Needs from you:

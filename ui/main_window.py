@@ -60,6 +60,7 @@ from core.steps import (
     apply_steps,
     load_work,
     output_spec,
+    piece_frames,
     piece_ids,
     save_work,
     start_from,
@@ -70,6 +71,7 @@ from ui.background_panel import BackgroundPanel
 from ui.batch_dialog import BatchDialog
 from ui.canvas import WHEEL_STEP, Canvas, CellMark
 from ui.export_panel import ExportPanel
+from ui.frame_panel import FramePanel
 from ui.image_strip import ImageStrip
 from ui.output_dialog import OutputDialog, move_to_recycle_bin
 from ui.panels import CUT, FINISHED, ORIGINAL, ImageInfoPanel, ViewPanel
@@ -78,6 +80,7 @@ from ui.prompt_panel import PromptPanel
 from ui.resize_panel import ResizePanel
 from ui.session import ImageSession
 from ui.sheet_panel import SheetPanel
+from ui.stretch_window import StretchWindow
 from ui.true_size import TrueSizeView
 
 LAST_PROJECT = "last_project"
@@ -135,6 +138,9 @@ class MainWindow(QMainWindow):
         self._is_sheet = False
         self.resize_panel = ResizePanel()
         resize_dock = self.add_panel("Resize", self.resize_panel)
+        self.frame_panel = FramePanel()
+        frame_dock = self.add_panel("Frame", self.frame_panel)
+        self.stretch_window = StretchWindow(self)
         self.true_size = TrueSizeView()
         self._connect_session()
         self.export_panel = ExportPanel()
@@ -172,13 +178,15 @@ class MainWindow(QMainWindow):
 
         self.tabifyDockWidget(self.background_dock, sheet_dock)
         self.tabifyDockWidget(sheet_dock, resize_dock)
-        self.tabifyDockWidget(resize_dock, export_dock)
+        self.tabifyDockWidget(resize_dock, frame_dock)
+        self.tabifyDockWidget(frame_dock, export_dock)
         self.background_dock.raise_()
         # Background removal is judged at full size, the other tools on the result.
         for dock, stage in (
             (self.background_dock, CUT),
             (sheet_dock, CUT),
             (resize_dock, FINISHED),
+            (frame_dock, FINISHED),
             (export_dock, FINISHED),
         ):
             dock.visibilityChanged.connect(
@@ -188,6 +196,8 @@ class MainWindow(QMainWindow):
             [self.view_dock, self.background_dock], [230, 480], Qt.Orientation.Vertical
         )
         self.resizeDocks([images_dock], [140], Qt.Orientation.Vertical)
+        # Wide enough to show the name of every tab in full.
+        self.resizeDocks([self.view_dock], [350], Qt.Orientation.Horizontal)
         self.resizeDocks(
             [images_dock, true_size_dock], [420, 200], Qt.Orientation.Horizontal
         )
@@ -236,6 +246,20 @@ class MainWindow(QMainWindow):
         self.resize_panel.type_changed.connect(
             lambda kind: self.export_panel.set_type(kind)
         )
+        self.frame_panel.settings_changed.connect(
+            lambda frame, key: session.change(
+                replace(session.steps, frame=frame), key or None
+            )
+        )
+        self.frame_panel.reset_requested.connect(
+            lambda: session.change(replace(session.steps, frame=session.start.frame))
+        )
+        self.frame_panel.make_frame_requested.connect(
+            lambda: self.export_panel.set_type("frame")
+        )
+        self.frame_panel.test_requested.connect(self._open_stretch_test)
+        self.canvas.guides_moved.connect(self.frame_panel.move_guides)
+        self.canvas.guide_released.connect(self._guide_released)
         self.canvas.image_clicked.connect(panel.image_clicked)
         self.view_panel.stage_changed.connect(self._stage_changed)
         session.steps_changed.connect(self._steps_changed)
@@ -288,6 +312,42 @@ class MainWindow(QMainWindow):
             marks.append(CellMark(box, number, colour))
         self.canvas.set_cells(marks)
 
+    def _show_guides(self) -> None:
+        """Draw a frame's guides over the finished asset, ready to drag."""
+        pieces = self.session.pieces
+        single = len(pieces) == 1 and self.view_panel.stage == FINISHED
+        self.canvas.set_guides(pieces[0].guides if single else None)
+
+    def _guide_released(self) -> None:
+        self.session.end_merge()
+        self._show_guides()
+
+    def _show_frame(self) -> None:
+        """Bring the Frame panel and the stretch test up to date."""
+        found = [piece for piece in self.session.pieces if piece.pixels is not None]
+        if not found:
+            self.frame_panel.show_result(None, (1, 1), 0.0)
+            return
+        piece = found[0]
+        height, width = piece.pixels.shape[:2]
+        self.frame_panel.show_result(piece.guides, (width, height), piece.angle)
+        if piece.guides is None:
+            self.stretch_window.hide()
+            return
+        self.stretch_window.show_frame(
+            piece.pixels,
+            piece.guides,
+            self.session.steps.frame,
+            smooth=not self.session.spec.pixel_art,
+        )
+
+    def _open_stretch_test(self) -> None:
+        first = not self.stretch_window.isVisible()
+        self.stretch_window.show()
+        self.stretch_window.raise_()
+        if first:
+            self.stretch_window.use_preset("Square")
+
     def _picking_changed(self, picking: bool) -> None:
         # Clicked points belong to the full-size image, so show that.
         if picking and self.view_panel.stage == FINISHED:
@@ -299,6 +359,7 @@ class MainWindow(QMainWindow):
             self.background_panel.set_mode(None)
         self._show_pixels()
         self._show_cells()
+        self._show_guides()
 
     def _spec(self) -> OutputSpec:
         """What the project asks of the open image's asset type."""
@@ -314,6 +375,7 @@ class MainWindow(QMainWindow):
         )
         self.resize_panel.show_outline(steps.outline)
         self.sheet_panel.show_settings(steps.sheet)
+        self.frame_panel.show_settings(steps.frame, self.session.spec.is_frame)
         self.resize_panel.show_sheet_hint(self._is_sheet and not steps.sheet.enabled)
         if self.session.source is not None:
             height, width = self.session.source.shape[:2]
@@ -322,9 +384,10 @@ class MainWindow(QMainWindow):
                 cells = steps.sheet.rows * steps.sheet.columns
                 left, top, right, bottom = cell_boxes(steps.sheet, width, height)[0]
                 width, height = right - left, bottom - top
-            self.export_panel.set_output(
-                output_size(steps.resize, self.session.spec, (width, height)), cells
-            )
+            if not self.session.spec.is_frame:  # a frame's size depends on its shape
+                self.export_panel.set_output(
+                    output_size(steps.resize, self.session.spec, (width, height)), cells
+                )
         self._show_cells()
         self._undo_action.setEnabled(self.session.can_undo)
         self._redo_action.setEnabled(self.session.can_redo)
@@ -356,6 +419,13 @@ class MainWindow(QMainWindow):
         self.true_size.show_asset(self.session.result)
         self.sheet_panel.show_pieces(self.session.pieces)
         self._show_cells()
+        self._show_frame()
+        self._show_guides()
+        found = [piece for piece in self.session.pieces if piece.pixels is not None]
+        if self.session.spec.is_frame and found:
+            height, width = found[0].pixels.shape[:2]
+            cells = len(self.session.pieces) if self.session.steps.sheet.enabled else 0
+            self.export_panel.set_output((width, height), cells)
 
     def _show_pixels(self) -> None:
         """Show the chosen version of the image."""
@@ -386,7 +456,9 @@ class MainWindow(QMainWindow):
                 "Open a project and an image before saving an asset.", 8000
             )
             return
-        saved = self._save_assets(self._image_name, self.session.final_pieces())
+        saved = self._save_assets(
+            self._image_name, self.session.final_pieces(), self.session.steps
+        )
         if not saved:
             return
         steps, asset_type = self.session.steps, self._record().asset_type
@@ -404,7 +476,9 @@ class MainWindow(QMainWindow):
         )
         self.statusBar().showMessage(f"{text.rstrip(',')}.", 8000)
 
-    def _save_assets(self, image_name: str, pieces: list[Piece]) -> list[str]:
+    def _save_assets(
+        self, image_name: str, pieces: list[Piece], steps: Steps
+    ) -> list[str]:
         """Save one image's assets. Returns their IDs, or nothing if cancelled."""
         record = self._record_for(image_name)
         try:
@@ -417,7 +491,8 @@ class MainWindow(QMainWindow):
             cut = [str(piece.number) for piece in pieces if piece.is_cut]
             if (existing or cut) and not self._may_save(image_name, existing, cut):
                 return []
-            export_assets(self.project, record.asset_type, assets)
+            frames = piece_frames(base, pieces, steps.frame)
+            export_assets(self.project, record.asset_type, assets, frames)
         except ProjectError as error:
             QMessageBox.warning(self, "Couldn't save the asset", str(error))
             return []
@@ -571,7 +646,7 @@ class MainWindow(QMainWindow):
             done += 1
             if save_too:
                 pieces = apply_steps(rgba, adapted, output_spec(self.project, asset_type))
-                saved = self._save_assets(name, pieces)
+                saved = self._save_assets(name, pieces, adapted)
                 count += len(saved)
                 if not saved:
                     problems.append(name)
@@ -615,7 +690,10 @@ class MainWindow(QMainWindow):
         self.background_panel.set_image(None)
         self.resize_panel.set_active(False)
         self.sheet_panel.setEnabled(False)
+        self.frame_panel.set_active(False)
+        self.stretch_window.hide()
         self.canvas.set_cells([])
+        self.canvas.set_guides(None)
         self.true_size.show_asset(None)
         self.canvas.clear_image()
         self.info_panel.clear()
@@ -711,6 +789,7 @@ class MainWindow(QMainWindow):
         start = self._starting_steps(rgba, record.asset_type)
         self.resize_panel.set_active(True)
         self.sheet_panel.setEnabled(True)
+        self.frame_panel.set_active(True)
         self.session.open(rgba, start, record.steps if record.touched else None, self._spec())
         self._refresh_images()
         self.info_panel.show_image(path.name, width, height, has_transparency(rgba))
@@ -762,7 +841,11 @@ class MainWindow(QMainWindow):
             sheet = SheetSettings(False, *(grid or (4, 4)))
             return Steps(BackgroundSettings(colours), sheet)
         usual = self._work.usual.get(asset_type)
-        return start_from(usual or Steps(resize=self._starting_resize()), colours, grid)
+        if usual is None:
+            # A frame's empty middle is background too, though it is enclosed.
+            background = BackgroundSettings(connected_only=asset_type != "frame")
+            usual = Steps(background, resize=self._starting_resize())
+        return start_from(usual, colours, grid)
 
     def _found_colours(self, rgba: np.ndarray) -> tuple[str, ...]:
         """The background colour the prompt asked for, if this image has it."""

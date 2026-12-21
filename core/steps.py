@@ -11,6 +11,18 @@ from typing import Any
 import numpy as np
 
 from core.background import BackgroundSettings, remove_background
+from core.export import FrameData, Margins
+from core.frame import (
+    CENTRES,
+    CLEAR,
+    MAX_ANGLE,
+    SIDE_MODES,
+    FrameSettings,
+    for_another,
+    guess_angle,
+    prepare_frame,
+    turn,
+)
 from core.outline import MAX_WIDTH, OutlineSettings
 from core.project import ASSET_TYPES, MAX_SIZE, Project, ProjectError, parse_colours
 from core.resize import OutputSpec, ResizeSettings, finish_asset
@@ -28,6 +40,7 @@ class Steps:
     sheet: SheetSettings = field(default_factory=SheetSettings)
     resize: ResizeSettings = field(default_factory=ResizeSettings)
     outline: OutlineSettings = field(default_factory=OutlineSettings)
+    frame: FrameSettings = field(default_factory=FrameSettings)
 
 
 @dataclass(frozen=True)
@@ -61,6 +74,7 @@ def output_spec(project: Project, asset_type: str) -> OutputSpec:
         pixel_art=project.is_pixel_art,
         colours=tuple(project.palette.colours),
         max_colours=project.palette.max_colours,
+        is_frame=asset_type == "frame",
     )
 
 
@@ -76,14 +90,23 @@ def finish(cut: np.ndarray, steps: Steps, spec: OutputSpec) -> list[Piece]:
     """
     pieces = split_sheet(cut, steps.sheet) if steps.sheet.enabled else [Piece(cut)]
     return [
-        piece
-        if piece.pixels is None
-        else replace(
-            piece,
-            pixels=finish_asset(piece.pixels, steps.resize, spec, steps.outline),
-        )
+        piece if piece.pixels is None else _finish_piece(piece, steps, spec)
         for piece in pieces
     ]
+
+
+def _finish_piece(piece: Piece, steps: Steps, spec: OutputSpec) -> Piece:
+    pixels, angle, guides = piece.pixels, 0.0, None
+    if spec.is_frame:
+        angle = steps.frame.angle
+        if angle is None:
+            angle = guess_angle(pixels)
+        pixels = turn(pixels, angle, spec.pixel_art)
+    pixels = finish_asset(pixels, steps.resize, spec, steps.outline)
+    if spec.is_frame and steps.frame.enabled:
+        # Last, because the game's margins count pixels of the finished image.
+        pixels, guides = prepare_frame(pixels, steps.frame, spec.pixel_art)
+    return replace(piece, pixels=pixels, angle=angle, guides=guides)
 
 
 def apply_steps(rgba: np.ndarray, steps: Steps, spec: OutputSpec) -> list[Piece]:
@@ -100,7 +123,7 @@ def steps_for_another(steps: Steps, colours: tuple[str, ...]) -> Steps:
     background = replace(
         steps.background, colours=colours or steps.background.colours, holes=()
     )
-    return replace(steps, background=background)
+    return replace(steps, background=background, frame=for_another(steps.frame))
 
 
 def piece_ids(asset_id: str, pieces: list[Piece]) -> list[tuple[str, np.ndarray]]:
@@ -108,15 +131,33 @@ def piece_ids(asset_id: str, pieces: list[Piece]) -> list[tuple[str, np.ndarray]
 
     Cells keep their number when others are empty: ``icon_ore_01``, ``icon_ore_03``.
     """
-    digits = max(len(str(len(pieces))), 2)
     return [
-        (
-            asset_id if piece.number is None else f"{asset_id}_{piece.number:0{digits}}",
-            piece.pixels,
-        )
+        (_piece_id(asset_id, piece, len(pieces)), piece.pixels)
         for piece in pieces
         if piece.pixels is not None
     ]
+
+
+def piece_frames(
+    asset_id: str, pieces: list[Piece], settings: FrameSettings
+) -> dict[str, FrameData]:
+    """What the game needs to stretch each frame, by the IDs of ``piece_ids``."""
+    return {
+        _piece_id(asset_id, piece, len(pieces)): FrameData(
+            Margins(*piece.guides),
+            settings.horizontal,
+            settings.vertical,
+            draw_center=settings.centre != CLEAR,
+        )
+        for piece in pieces
+        if piece.guides is not None
+    }
+
+
+def _piece_id(asset_id: str, piece: Piece, count: int) -> str:
+    if piece.number is None:
+        return asset_id
+    return f"{asset_id}_{piece.number:0{max(len(str(count)), 2)}}"
 
 
 class History:
@@ -181,6 +222,7 @@ def usual_from(steps: Steps) -> Steps:
         sheet=replace(steps.sheet, offset_x=0, offset_y=0),
         resize=replace(steps.resize, block=0.0, shift_x=0, shift_y=0),
         outline=steps.outline,
+        frame=for_another(steps.frame),
     )
 
 
@@ -295,6 +337,7 @@ def _steps(saved: dict[str, Any]) -> Steps:
         sheet=_sheet(saved.get("sheet", {})),
         resize=_resize(saved.get("resize", {})),
         outline=_outline(saved.get("outline", {})),
+        frame=_frame(saved.get("frame", {})),
     )
 
 
@@ -330,6 +373,33 @@ def _outline(saved: dict[str, Any]) -> OutlineSettings:
     except ProjectError as error:
         raise ValueError("bad colour") from error
     return OutlineSettings(_number(saved, "width", 0, MAX_WIDTH), colour)
+
+
+def _frame(saved: dict[str, Any]) -> FrameSettings:
+    defaults = FrameSettings()
+    angle, guides = saved.get("angle"), saved.get("guides")
+    if angle is not None:
+        most = int(MAX_ANGLE)
+        angle = float(_number(saved, "angle", 0.0, most, least=-most, whole=False))
+    if guides is not None:
+        left, top, right, bottom = (float(share) for share in guides)
+        guides = (left, top, right, bottom)
+        if not all(0 <= share <= 1 for share in guides):
+            raise ValueError("guides are out of range")
+    horizontal = saved.get("horizontal", defaults.horizontal)
+    vertical = saved.get("vertical", defaults.vertical)
+    centre = saved.get("centre", defaults.centre)
+    if {horizontal, vertical} - set(SIDE_MODES) or centre not in CENTRES:
+        raise ValueError("unknown frame setting")
+    return FrameSettings(
+        enabled=bool(saved.get("enabled", defaults.enabled)),
+        angle=angle,
+        guides=guides,
+        horizontal=horizontal,
+        vertical=vertical,
+        clean=bool(saved.get("clean", defaults.clean)),
+        centre=centre,
+    )
 
 
 def _resize(saved: dict[str, Any]) -> ResizeSettings:

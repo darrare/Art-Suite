@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from core.export import OutputItem, list_output, remove_assets
 from core.image_io import ImageLoadError, load_thumbnail
-from core.project import Project, ProjectError
+from core.project import Project, ProjectError, is_usual_size
 from ui.canvas import array_to_pixmap
 
 THUMBNAIL = 96
@@ -42,7 +42,7 @@ def describe_problem(project: Project, item: OutputItem) -> str:
     if item.size is None:
         return "The picture file is missing"
     usual = project.asset_sizes.get(item.asset_type or "")
-    if usual and item.size != usual:
+    if usual and not is_usual_size(item.asset_type, item.size, usual):
         return (
             f"{item.size[0]} x {item.size[1]}, but this project's "
             f"{item.asset_type}s are usually {usual[0]} x {usual[1]}"
