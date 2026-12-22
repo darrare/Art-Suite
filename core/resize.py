@@ -73,6 +73,7 @@ class OutputSpec:
     is_frame: bool = False  # stretchable, ending at its own edges
     layout: str = FRAME_LAYOUT  # how to place the guides of a stretchable image
     has_opening: bool = False  # a bar's frame, with a fill inside
+    is_tile: bool = False  # may be made to repeat
 
 
 def output_size(settings: ResizeSettings, spec: OutputSpec, source: Size) -> Size:

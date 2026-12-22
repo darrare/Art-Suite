@@ -47,6 +47,7 @@ class ResizePanel(QScrollArea):
         self._outline = OutlineSettings()
         self._spec = OutputSpec()
         self._showing = False  # True while displaying values, not editing them
+        self._repeats = False  # a tile, on which a border would show at every join
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -270,7 +271,7 @@ class ResizePanel(QScrollArea):
         pixmap.fill(QColor(outline.colour))
         self.outline_colour.setIcon(QIcon(pixmap))
         self.outline_colour.setText(outline.colour)
-        self.outline_colour.setEnabled(outline.width > 0)
+        self.outline_colour.setEnabled(outline.width > 0 and not self._repeats)
 
     def _change_outline(self, key: str, **values: object) -> None:
         if not self._showing:
@@ -284,9 +285,16 @@ class ResizePanel(QScrollArea):
             self._change_outline("", colour=chosen.name().upper())
 
     def show_settings(
-        self, settings: ResizeSettings, spec: OutputSpec, asset_type: str
+        self,
+        settings: ResizeSettings,
+        spec: OutputSpec,
+        asset_type: str,
+        repeats: bool = False,
     ) -> None:
-        """Display settings, such as after an undo."""
+        """Display settings, such as after an undo.
+
+        ``repeats`` turns off what would show at the joins of a repeating tile.
+        """
         self._showing = True
         self._settings = settings
         self._spec = spec
@@ -316,6 +324,15 @@ class ResizePanel(QScrollArea):
         self.shift_x.set_value(settings.shift_x)
         self.shift_y.set_value(settings.shift_y)
         self.sharpen.set_value(settings.sharpen)
+        for control in (
+            self.trim,
+            self.margin,
+            self.align,
+            self.outline_width,
+            self.block,
+        ):
+            control.setEnabled(not repeats)
+        self._repeats = repeats
         self._showing = False
 
     def _change(self, key: str = "", **values: object) -> None:

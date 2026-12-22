@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +36,7 @@ from core.export import (
     remove_assets,
     suggest_name,
 )
-from core.frame import as_used
+from core.frame import BOTH, Guides, as_used, guides_to_fractions
 from core.handoff import update_package
 from core.image_io import (
     IMAGE_EXTENSIONS,
@@ -66,7 +66,10 @@ from core.steps import (
     piece_frames,
     piece_ids,
     apply_set,
+    as_tile,
+    fit_tile,
     starting_steps,
+    tile_data,
     with_shared,
     save_work,
     start_from,
@@ -95,6 +98,8 @@ from ui.resize_panel import ResizePanel
 from ui.session import ImageSession, Related
 from ui.sheet_panel import SheetPanel
 from ui.stretch_window import StretchWindow
+from ui.tile_panel import TilePanel
+from ui.tile_window import TileWindow
 from ui.true_size import TrueSizeView
 
 LAST_PROJECT = "last_project"
@@ -156,6 +161,9 @@ class MainWindow(QMainWindow):
         self.frame_panel = FramePanel()
         frame_dock = self.add_panel("Frame", self.frame_panel)
         self.stretch_window = StretchWindow(self)
+        self.tile_panel = TilePanel()
+        tile_dock = self.add_panel("Tile", self.tile_panel)
+        self.tile_window = TileWindow(self)
         self.true_size = TrueSizeView()
         self._connect_session()
         self.export_panel = ExportPanel()
@@ -195,7 +203,8 @@ class MainWindow(QMainWindow):
         self.tabifyDockWidget(self.background_dock, sheet_dock)
         self.tabifyDockWidget(sheet_dock, resize_dock)
         self.tabifyDockWidget(resize_dock, frame_dock)
-        self.tabifyDockWidget(frame_dock, export_dock)
+        self.tabifyDockWidget(frame_dock, tile_dock)
+        self.tabifyDockWidget(tile_dock, export_dock)
         self.background_dock.raise_()
         # Background removal is judged at full size, the other tools on the result.
         for dock, stage in (
@@ -203,6 +212,7 @@ class MainWindow(QMainWindow):
             (sheet_dock, CUT),
             (resize_dock, FINISHED),
             (frame_dock, FINISHED),
+            (tile_dock, FINISHED),
             (export_dock, FINISHED),
         ):
             dock.visibilityChanged.connect(
@@ -213,7 +223,7 @@ class MainWindow(QMainWindow):
         )
         self.resizeDocks([images_dock], [140], Qt.Orientation.Vertical)
         # Wide enough to show the name of every tab in full.
-        self.resizeDocks([self.view_dock], [350], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.view_dock], [440], Qt.Orientation.Horizontal)
         self.resizeDocks(
             [images_dock, true_size_dock], [420, 200], Qt.Orientation.Horizontal
         )
@@ -274,7 +284,23 @@ class MainWindow(QMainWindow):
             lambda: self.export_panel.set_type("frame")
         )
         self.frame_panel.test_requested.connect(self._open_stretch_test)
-        self.canvas.guides_moved.connect(self.frame_panel.move_guides)
+        self.tile_panel.settings_changed.connect(
+            lambda tile, key: session.change(
+                replace(session.steps, tile=tile), key or None
+            )
+        )
+        self.tile_panel.drag_ended.connect(session.end_merge)
+        self.tile_panel.reset_requested.connect(
+            lambda: session.change(replace(session.steps, tile=session.start.tile))
+        )
+        self.tile_panel.make_tile_requested.connect(
+            lambda: self.export_panel.set_type("tile")
+        )
+        self.tile_panel.region_requested.connect(
+            lambda: self.view_panel.set_stage(CUT)
+        )
+        self.tile_panel.test_requested.connect(self._open_tile_test)
+        self.canvas.guides_moved.connect(self._guides_moved)
         self.canvas.guide_released.connect(self._guide_released)
         self.canvas.image_clicked.connect(panel.image_clicked)
         self.view_panel.stage_changed.connect(self._stage_changed)
@@ -329,11 +355,56 @@ class MainWindow(QMainWindow):
         self.canvas.set_cells(marks)
 
     def _show_guides(self) -> None:
-        """Draw a frame's guides over the finished asset, ready to drag."""
+        """Draw a frame's guides, or the part used for a tile, ready to drag."""
+        if self._region_shown():
+            height, width = self.session.source.shape[:2]
+            region = self.session.steps.tile.region
+            sides = (width, height, width, height)
+            guides = tuple(round(a * b) for a, b in zip(region, sides, strict=True))
+            self.canvas.set_guides(guides)
+            return
         pieces = self.session.pieces
         single = len(pieces) == 1 and self.view_panel.stage == FINISHED
         used = GUIDES_USED[self.session.steps.frame.stretches]
         self.canvas.set_guides(pieces[0].guides if single else None, used)
+
+    def _region_shown(self) -> bool:
+        steps = self.session.steps
+        return (
+            self.session.source is not None
+            and self.session.spec.is_tile
+            and steps.tile.enabled
+            and steps.tile.region is not None
+            and not steps.sheet.enabled
+            and self.view_panel.stage == CUT
+        )
+
+    def _guides_moved(self, guides: Guides) -> None:
+        if self._region_shown():
+            height, width = self.session.source.shape[:2]
+            self.tile_panel.move_region(guides_to_fractions(guides, width, height))
+        else:
+            self.frame_panel.move_guides(guides)
+
+    def _show_tile(self) -> None:
+        """Bring the Tile panel and the window of copies up to date."""
+        found = [piece for piece in self.session.pieces if piece.pixels is not None]
+        tile = self.session.steps.tile
+        if not found or not self.session.spec.is_tile or self.project is None:
+            self.tile_panel.show_result(None, (1, 1))
+            self.tile_window.hide()
+            return
+        height, width = found[0].pixels.shape[:2]
+        self.tile_panel.show_result((width, height), self.project.game_resolution)
+        repeats = tile.repeats if tile.enabled else BOTH
+        self.tile_window.show_tile(found[0].pixels, repeats)
+
+    def _open_tile_test(self) -> None:
+        first = not self.tile_window.isVisible()
+        self.tile_window.show()
+        self.tile_window.raise_()
+        if first:
+            self.tile_window.use_starting_size()
 
     def _guide_released(self) -> None:
         self.session.end_merge()
@@ -393,11 +464,17 @@ class MainWindow(QMainWindow):
         steps = self.session.steps
         self.background_panel.show_settings(steps.background)
         self.resize_panel.show_settings(
-            steps.resize, self.session.spec, self._record().asset_type
+            steps.resize,
+            self.session.spec,
+            self._record().asset_type,
+            repeats=self.session.spec.is_tile and steps.tile.enabled,
         )
         self.resize_panel.show_outline(steps.outline)
         self.sheet_panel.show_settings(steps.sheet)
         self.frame_panel.show_settings(steps.frame, self.session.spec)
+        self.tile_panel.show_settings(
+            steps.tile, self.session.spec, steps.sheet.enabled
+        )
         self.resize_panel.show_sheet_hint(self._is_sheet and not steps.sheet.enabled)
         if self.session.source is not None:
             height, width = self.session.source.shape[:2]
@@ -406,9 +483,10 @@ class MainWindow(QMainWindow):
                 cells = steps.sheet.rows * steps.sheet.columns
                 left, top, right, bottom = cell_boxes(steps.sheet, width, height)[0]
                 width, height = right - left, bottom - top
-            if not self.session.spec.is_frame:  # a frame's size depends on its shape
+            spec = self.session.spec
+            if not (spec.is_frame or spec.is_tile):  # their size depends on the shape
                 self.export_panel.set_output(
-                    output_size(steps.resize, self.session.spec, (width, height)), cells
+                    output_size(steps.resize, spec, (width, height)), cells
                 )
         self._show_cells()
         self._undo_action.setEnabled(self.session.can_undo)
@@ -449,9 +527,10 @@ class MainWindow(QMainWindow):
         self.resize_panel.show_drawn(self.session.pieces)
         self._show_cells()
         self._show_frame()
+        self._show_tile()
         self._show_guides()
         found = [piece for piece in self.session.pieces if piece.pixels is not None]
-        if self.session.spec.is_frame and found:
+        if (self.session.spec.is_frame or self.session.spec.is_tile) and found:
             height, width = found[0].pixels.shape[:2]
             cells = len(self.session.pieces) if self.session.steps.sheet.enabled else 0
             self.export_panel.set_output((width, height), cells)
@@ -489,6 +568,9 @@ class MainWindow(QMainWindow):
                 # Sizes and guides for one kind of element don't suit another.
                 self.session.set_spec(self._spec())
                 self.session.change(with_shared(self.session.steps, start))
+            elif asset_type == "tile":
+                self.session.set_spec(self._spec())
+                self.session.change(as_tile(self.session.steps, start))
         self.session.set_spec(self._spec())
         if new_type and self.project is not None and source is not None:
             height, width = source.shape[:2]
@@ -731,8 +813,11 @@ class MainWindow(QMainWindow):
                 cut += [str(piece.number) for piece in pieces if piece.is_cut]
                 spec = output_spec(self.project, record.asset_type, record.part)
                 needs = filter_name(is_pixel_art(steps.resize, spec))
+                tile = tile_data(spec, steps.tile)
                 for asset_id in ids[image_name]:
                     details[asset_id] = {"filter": needs}
+                    if tile is not None:
+                        details[asset_id]["tile"] = asdict(tile)
                     if record.part:
                         details[asset_id] |= {"set": element, "part": record.part}
                 if len(pieces) == 1 and pieces[0].opening is not None:
@@ -745,7 +830,12 @@ class MainWindow(QMainWindow):
                 return []
             asset_type = self._record_for(jobs[0][0]).asset_type
             export_assets(
-                self.project, asset_type, assets, frames, details=details, names=typed
+                self.project,
+                asset_type,
+                assets,
+                frames,
+                details=details,
+                names=typed,
             )
             update_package(self.project)
         except ProjectError as error:
@@ -971,6 +1061,8 @@ class MainWindow(QMainWindow):
         self.resize_panel.set_active(False)
         self.sheet_panel.setEnabled(False)
         self.frame_panel.set_active(False)
+        self.tile_panel.set_active(False)
+        self.tile_window.hide()
         self.stretch_window.hide()
         self.canvas.set_cells([])
         self.canvas.set_guides(None)
@@ -1071,6 +1163,7 @@ class MainWindow(QMainWindow):
         self.resize_panel.set_active(True)
         self.sheet_panel.setEnabled(True)
         self.frame_panel.set_active(True)
+        self.tile_panel.set_active(True)
         steps = record.steps if record.touched else None
         self.session.open(rgba, start, steps, self._spec())
         self._relate()
@@ -1165,7 +1258,8 @@ class MainWindow(QMainWindow):
         if usual is None:
             sharpen = 0 if self.project.is_pixel_art else PAINTED_SHARPEN
             usual = starting_steps(asset_type, part, sharpen)
-        return start_from(usual, colours, grid)
+        steps = start_from(usual, colours, grid)
+        return fit_tile(steps, rgba) if asset_type == "tile" else steps
 
     def _found_colours(self, rgba: np.ndarray) -> tuple[str, ...]:
         """The background colour the prompt asked for, if this image has it."""

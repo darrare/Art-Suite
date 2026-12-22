@@ -12,8 +12,9 @@ from typing import Any
 import numpy as np
 
 from core.background import BackgroundSettings, remove_background
-from core.export import FrameData, Margins, make_asset_id
+from core.export import FrameData, Margins, TileData, make_asset_id
 from core.frame import (
+    BOTH,
     BUTTON_LAYOUT,
     CENTRES,
     CLEAR,
@@ -22,6 +23,7 @@ from core.frame import (
     FRAME_LAYOUT,
     MAX_ANGLE,
     SIDE_MODES,
+    WIDE,
     FrameSettings,
     Guides,
     as_used,
@@ -48,6 +50,7 @@ from core.resize import (
     is_pixel_art,
 )
 from core.sheet import MAX_CELLS, Piece, SheetSettings, split_sheet
+from core.tile import TileSettings, find_sky, finish_tile
 from core.ui_kit import FILL, FRAME, KINDS, default_opening, find_opening, match_parts
 
 STEPS_FILE = "steps.json"
@@ -63,6 +66,7 @@ class Steps:
     resize: ResizeSettings = field(default_factory=ResizeSettings)
     outline: OutlineSettings = field(default_factory=OutlineSettings)
     frame: FrameSettings = field(default_factory=FrameSettings)
+    tile: TileSettings = field(default_factory=TileSettings)
 
 
 @dataclass(frozen=True)
@@ -136,6 +140,7 @@ def output_spec(project: Project, asset_type: str, part: str = "") -> OutputSpec
             else FRAME_LAYOUT
         ),
         has_opening=asset_type == "bar" and part == FRAME,
+        is_tile=asset_type == "tile",
     )
 
 
@@ -205,6 +210,9 @@ def _finish_piece(
     piece: Piece, steps: Steps, spec: OutputSpec, shared: Shared | None
 ) -> Piece:
     pixels, angle, guides, opening = piece.pixels, 0.0, None, None
+    if spec.is_tile and steps.tile.enabled:
+        done = finish_tile(pixels, steps.tile, steps.resize, spec)
+        return replace(piece, pixels=done)
     if piece.number is not None:
         shared = None  # the cells of a sheet have nothing to line up with
     if spec.is_frame:
@@ -256,7 +264,12 @@ def steps_for_another(steps: Steps, colours: tuple[str, ...]) -> Steps:
     background = replace(
         steps.background, colours=colours or steps.background.colours, holes=()
     )
-    return replace(steps, background=background, frame=for_another(steps.frame))
+    return replace(
+        steps,
+        background=background,
+        frame=for_another(steps.frame),
+        tile=replace(steps.tile, region=None),
+    )
 
 
 def piece_ids(asset_id: str, pieces: list[Piece]) -> list[tuple[str, np.ndarray]]:
@@ -358,7 +371,38 @@ def usual_from(steps: Steps) -> Steps:
         resize=replace(steps.resize, block=0.0, shift_x=0, shift_y=0),
         outline=steps.outline,
         frame=for_another(steps.frame),
+        tile=replace(steps.tile, region=None, repeats=BOTH),
     )
+
+
+def fit_tile(steps: Steps, rgba: np.ndarray) -> Steps:
+    """Adapt a new tile's steps to whether the picture shows ground from the side."""
+    sky = find_sky(rgba)
+    if sky is None:
+        return steps
+    background = steps.background
+    if sky and not background.colours:
+        background = replace(background, colours=(sky,), connected_only=True)
+    return replace(steps, background=background, tile=replace(steps.tile, repeats=WIDE))
+
+
+def as_tile(steps: Steps, start: Steps) -> Steps:
+    """Turn another kind of asset into a tile, keeping a background that was chosen."""
+    background = steps.background if steps.background.colours else start.background
+    return replace(
+        steps,
+        background=background,
+        sheet=start.sheet,
+        resize=start.resize,
+        tile=start.tile,
+    )
+
+
+def tile_data(spec: OutputSpec, settings: TileSettings) -> TileData | None:
+    """What the game needs to repeat a tile, or None if it wasn't made to."""
+    if not (spec.is_tile and settings.enabled):
+        return None
+    return TileData(settings.join > 0, settings.repeats)
 
 
 def start_from(
@@ -488,6 +532,7 @@ def _steps(saved: dict[str, Any]) -> Steps:
         resize=_resize(saved.get("resize", {})),
         outline=_outline(saved.get("outline", {})),
         frame=_frame(saved.get("frame", {})),
+        tile=_tile(saved.get("tile", {})),
     )
 
 
@@ -567,6 +612,23 @@ def _frame(saved: dict[str, Any]) -> FrameSettings:
         centre_colour=colour,
         fill_inset=inset,
         stretches=stretches,
+    )
+
+
+def _tile(saved: dict[str, Any]) -> TileSettings:
+    repeats, region = saved.get("repeats", BOTH), saved.get("region")
+    if repeats not in DIRECTIONS:
+        raise ValueError("unknown tile setting")
+    if region is not None:
+        left, top, right, bottom = (float(share) for share in region)
+        region = (left, top, right, bottom)
+        if not all(0 <= share <= 1 for share in region):
+            raise ValueError("region is out of range")
+    return TileSettings(
+        enabled=bool(saved.get("enabled", True)),
+        repeats=repeats,
+        join=_number(saved, "join", 50, 100),
+        region=region,
     )
 
 

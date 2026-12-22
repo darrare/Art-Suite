@@ -24,7 +24,10 @@ Manifest layout, version 1 (``output/ui_manifest.json``)::
                                            # 3-slice that only grows that way
             "center_is_empty": false       # whether the game shows through
           },
-          "tile": {"seamless": true},      # tiles made seamless only
+          "tile": {                        # tiles made to repeat only
+            "seamless": true,
+            "repeats": "both"              # or "wide" (side by side) or "tall"
+          },
           "set": "ui_button_play",         # buttons and bars: the element, and
           "part": "hover",                 # which of its pictures this is
           "fill_area": {"left", "top", "right", "bottom"}   # frames of bars only:
@@ -91,6 +94,7 @@ class TileData:
     """How a tile repeats."""
 
     seamless: bool
+    repeats: str = "both"
 
 
 @dataclass(frozen=True)

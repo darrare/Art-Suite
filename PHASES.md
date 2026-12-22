@@ -16,7 +16,7 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 | 8. Handoff package | Built, needs a try with a fresh Claude |
 | 8b. Buttons and bars | Built, needs a try with real bar art |
 | 8c. Pixel art checkbox | Built, needs a try with real Gemini pixel art |
-| 9. Seamless tiles | Not started |
+| 9. Seamless tiles | Built, needs a try by hand |
 
 ## Decisions that span phases
 
@@ -33,7 +33,7 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 7. Coloured border
 8. Pixel art: hard edges, then the palette. Last, so that the border is included and sharpening can't introduce stray colours
 
-Tile seam blending (phase 9) runs before the final palette step for the same reason.
+Tile seam blending (phase 9) runs before resizing, so also before the palette step, for the same reason. Tiles ignore the coloured border and empty margin, which would show at every join.
 
 **Manifest layout.** Designed once, in phase 4, with a version number and room for frame and tile data. After phase 8 a game may be reading it, so ask before changing it.
 
@@ -236,6 +236,13 @@ Try by hand:
 - Live 3x3 preview
 - Add tile guidance to `ASSETS.md` and `PROMPTS.md`, including which Godot node to use
 
+**Built.** In the Tile tab, with the work in `core/tile.py`. Checked against real Godot 4.8 (`TextureRect` and `TileMapLayer`).
+
+- Broad colours fade gradually across a join, while details change along a path where both sides look alike, so blades and stones aren't doubled or cut
+- If a picture already repeats inside itself, as Gemini's often do, one copy of the pattern is used
+- Repeats in every direction, side by side only (ground seen from the side), or stacked only. A picture with sky above it is recognised and starts as side by side, with the sky removed
+- Manifest addition: `tile.repeats`
+
 Needs from you:
 - One or two Gemini textures, such as grass or stone
 
@@ -251,6 +258,7 @@ Try by hand:
 
 Not planned. Ask before building any of these.
 
+- Platform pieces: cut a Gemini picture of separate corner, edge and middle pieces (such as `9slice grass.jpg`) into matching tiles, blend their joins, and set up a Godot `TileSet` that picks the right piece by itself
 - Colour adjustment and matching one asset's colours to another
 - Drop shadows
 - Typing or pasting a separate name for each cell of a sheet

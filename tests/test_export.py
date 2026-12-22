@@ -94,7 +94,7 @@ def test_frame_and_tile_details_have_a_place(project: Project) -> None:
         "draw_center": False,
         "stretches": "both",
     }
-    assert assets["tile_a"]["tile"] == {"seamless": True}
+    assert assets["tile_a"]["tile"] == {"seamless": True, "repeats": "both"}
 
 
 def test_exporting_one_asset_leaves_the_others_alone(project: Project) -> None:

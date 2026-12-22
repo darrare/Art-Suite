@@ -11,6 +11,7 @@ import pytest
 from core.export import (
     FrameData,
     Margins,
+    TileData,
     export_asset,
     export_assets,
     load_manifest,
@@ -80,6 +81,7 @@ def test_only_real_assets_are_mentioned(project: Project) -> None:
     update_package(project)
     listed = set(load_manifest(project)["assets"])
     text = read(project, "ASSETS.md") + read(project, "PROMPTS.md")
+    text = text.replace("`tile_size`", "")  # a setting in Godot
     assert set(re.findall(r"\b(?:icon|tile|ui_frame|sprite)_[a-z]+\w*", text)) == listed
     for path in re.findall(rf"res://{GAME_FOLDER}/(assets/\w+\.\w+)", text):
         assert (project.output_folder / path).is_file()
@@ -306,3 +308,20 @@ def test_assets_saved_before_filters_follow_the_project(project: Project) -> Non
     update_package(project)
     entries = load_manifest(project)["assets"].values()
     assert {entry["filter"] for entry in entries} == {"linear"}
+
+
+def test_tiles_say_which_way_they_repeat(project: Project) -> None:
+    export_asset(project, "tile", "tile_grass", picture(), tile=TileData(True))
+    update_package(project)
+    text = read(project, "ASSETS.md")
+    assert "texture_region_size" in text and "repeat one way" not in text
+    strip = TileData(True, "wide")
+    export_asset(project, "tile", "tile_ground", picture(80, 50), tile=strip)
+    update_package(project)
+    text = read(project, "ASSETS.md")
+    assert "| `tile_ground` | ground | 80x50 | side by side |" in text
+    assert "strip.size = Vector2(480, 50)" in text
+    assert "ground.size = Vector2(256, 256)" in text
+    prompts = read(project, "PROMPTS.md")
+    assert "cover the screen with `tile_grass`" in prompts
+    assert "ground from `tile_ground`" in prompts

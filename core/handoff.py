@@ -359,26 +359,6 @@ add_child(icon)
     ]
 
 
-def _tiles(entries: Entries, pixel: bool) -> list[str]:
-    _, entry = _example(entries)
-    extra = _filter_line("ground", entry, pixel)
-    return [
-        "## Tiles",
-        "Surfaces such as ground and walls. For a map, add the picture to a `TileSet` "
-        "as an atlas source whose `texture_region_size` is the picture's size, and "
-        "use a `TileMapLayer`. To fill one area, use a `TextureRect`:",
-        f"""```gdscript
-var ground := TextureRect.new()
-ground.texture = load("{GAME_PATH}/{entry['file']}"){extra}
-ground.stretch_mode = TextureRect.STRETCH_TILE
-ground.size = Vector2({entry['width'] * 4}, {entry['height'] * 4})
-add_child(ground)
-```""",
-        _seams(entries),
-        _table(entries),
-    ]
-
-
 def _seams(entries: Entries) -> str:
     seamless = [i for i, e in entries.items() if e.get("tile", {}).get("seamless")]
     if len(seamless) == len(entries):
@@ -387,6 +367,71 @@ def _seams(entries: Entries) -> str:
         return "They haven't been made seamless, so joins may show when repeated."
     names = ", ".join(f"`{asset_id}`" for asset_id in seamless)
     return f"Only these repeat without visible seams: {names}."
+
+
+def _repeats(entry: dict[str, Any]) -> str:
+    return entry.get("tile", {}).get("repeats", BOTH)
+
+
+def _tiles(entries: Entries, pixel: bool) -> list[str]:
+    fields = {i: e for i, e in entries.items() if _repeats(e) == BOTH}
+    strips = {i: e for i, e in entries.items() if _repeats(e) != BOTH}
+    parts = ["## Tiles"]
+    if fields:
+        _, entry = _example(fields)
+        extra = _filter_line("ground", entry, pixel)
+        parts += [
+            "Surfaces such as ground and walls. For a map, add the picture to a "
+            "`TileSet` as an atlas source, set both the tile set's `tile_size` and the "
+            "source's `texture_region_size` to the picture's size, and use a "
+            "`TileMapLayer`. To fill one area, use a `TextureRect`:",
+            f"""```gdscript
+var ground := TextureRect.new()
+ground.texture = load("{GAME_PATH}/{entry['file']}"){extra}
+ground.stretch_mode = TextureRect.STRETCH_TILE
+ground.size = Vector2({entry['width'] * 4}, {entry['height'] * 4})
+add_child(ground)
+```""",
+            _seams(fields),
+            _table(fields),
+        ]
+    if strips:
+        parts += ["### Strips that repeat one way", *_strips(strips, pixel)]
+    return parts
+
+
+def _strips(entries: Entries, pixel: bool) -> list[str]:
+    _, entry = _example(entries)
+    extra = _filter_line("strip", entry, pixel)
+    wide = _repeats(entry) == WIDE
+    size = (
+        (entry["width"] * 6, entry["height"])
+        if wide
+        else (entry["width"], entry["height"] * 6)
+    )
+    rows = ["| ID | What it shows | Size | Repeats |", "|---|---|---|---|"]
+    for asset_id, one in entries.items():
+        way = "side by side" if _repeats(one) == WIDE else "stacked"
+        rows.append(
+            f"| `{asset_id}` | {_cell(one)} | {one['width']}x{one['height']} | {way} |"
+        )
+    return [
+        "Such as ground seen from the side, or a pillar. They only repeat the way the "
+        "table says, so **keep the other size exactly as it is**:",
+        f"""```gdscript
+var strip := TextureRect.new()
+strip.texture = load("{GAME_PATH}/{entry['file']}"){extra}
+strip.stretch_mode = TextureRect.STRETCH_TILE
+strip.size = Vector2({size[0]}, {size[1]})
+add_child(strip)
+```""",
+        "It is only a picture. For ground to stand on, add a `StaticBody2D` with a "
+        "`RectangleShape2D`. Blades of grass and the like reach above the real "
+        "surface, so look at the picture and put the shape's top edge a little below "
+        "the picture's.",
+        _seams(entries),
+        "\n".join(rows) + f"\n\nEach one is `{GAME_PATH}/assets/<ID>.png`.",
+    ]
 
 
 def _frames(entries: Entries, pixel: bool) -> list[str]:
@@ -765,12 +810,24 @@ def prompts_text(manifest: dict[str, Any]) -> str:
                 "reusable scene, standing on the ground.",
             )
         )
-    if by_type["tile"]:
+    fields = {i: e for i, e in by_type["tile"].items() if _repeats(e) == BOTH}
+    ground = {i: e for i, e in by_type["tile"].items() if _repeats(e) == WIDE}
+    if fields:
         prompts.append(
             (
                 "Cover the ground",
                 f"{start} Make a test scene with a TileMapLayer, and cover the screen "
-                f"with {_named(by_type['tile'])}.",
+                f"with {_named(fields)}.",
+            )
+        )
+    if ground:
+        prompts.append(
+            (
+                "Make ground to walk on",
+                f"{start} Make a side-view test scene with a long piece of ground from "
+                f"{_named(ground)}, three screens wide, that a simple character can "
+                "walk and jump on. The character's feet should touch the surface, not "
+                "float above it.",
             )
         )
     prompts.append(
