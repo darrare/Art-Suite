@@ -164,6 +164,7 @@ class MainWindow(QMainWindow):
 
         self.image_strip = ImageStrip()
         self.image_strip.image_chosen.connect(self._image_chosen)
+        self.image_strip.delete_requested.connect(self._delete_image)
         images_dock = self.add_panel(
             "Project images", self.image_strip, Qt.DockWidgetArea.BottomDockWidgetArea
         )
@@ -688,7 +689,16 @@ class MainWindow(QMainWindow):
         self.project = project
         self._work = work
         self._settings.setValue(LAST_PROJECT, project.folder.name)
+        self._close_image()
+        self.prompt_panel.set_project(project)
+        self._refresh_images()
+        self._edit_project_action.setEnabled(True)
+        self._update_title()
+
+    def _close_image(self) -> None:
+        """Go back to having no image open."""
         self._image_name = None
+        self._is_sheet = False
         self.session.close_image()
         self.background_panel.set_image(None)
         self.resize_panel.set_active(False)
@@ -700,10 +710,7 @@ class MainWindow(QMainWindow):
         self.true_size.show_asset(None)
         self.canvas.clear_image()
         self.info_panel.clear()
-        self.export_panel.show_asset(project, None)
-        self.prompt_panel.set_project(project)
-        self._refresh_images()
-        self._edit_project_action.setEnabled(True)
+        self.export_panel.show_asset(self.project, None)
         self._update_title()
 
     def _new_project(self) -> None:
@@ -809,6 +816,38 @@ class MainWindow(QMainWindow):
         if path.name != self._image_name:  # reopening would lose the undo history
             self.open_image(path)
         self._refresh_images()
+
+    def _delete_image(self, path: Path) -> None:
+        """Move an input image to the Recycle Bin, once the user agrees."""
+        record = self._work.images.get(path.name)
+        text = (
+            f"Delete {path.name} from the project?\n\nThe image goes to the Recycle "
+            "Bin. ArtSuite forgets the settings you chose for it."
+        )
+        if record is not None and record.exported_ids:
+            text += " Assets already saved from it stay in the output."
+        answer = QMessageBox.question(
+            self,
+            "Delete this image?",
+            text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if path.exists() and not move_to_recycle_bin(path):
+            QMessageBox.warning(
+                self,
+                "Couldn't delete",
+                f"{path.name} couldn't be deleted. It may be open in another program.",
+            )
+            return
+        if path.name == self._image_name:
+            self._close_image()
+        self._work.images.pop(path.name, None)
+        self._save_soon()
+        self._refresh_images()
+        self.statusBar().showMessage(f"Moved {path.name} to the Recycle Bin.", 8000)
 
     def _refresh_images(self) -> None:
         """Bring the image strip up to date with the project's input folder."""

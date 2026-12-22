@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QIcon, QKeyEvent, QPixmap
 from PySide6.QtWidgets import QListView, QListWidget, QListWidgetItem, QWidget
 
 from core.image_io import ImageLoadError, load_thumbnail
@@ -16,9 +16,10 @@ PATH_ROLE = Qt.ItemDataRole.UserRole
 
 
 class ImageStrip(QListWidget):
-    """Thumbnails of the project's images. Click one to open it."""
+    """Thumbnails of the project's images. Click one to open it, Delete to remove it."""
 
     image_chosen = Signal(object)  # Path
+    delete_requested = Signal(object)  # Path
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -68,8 +69,17 @@ class ImageStrip(QListWidget):
                 tip += f"\nSaved as {saved[0]}"
             elif saved:
                 tip += f"\nSaved as {len(saved)} assets, {saved[0]} to {saved[-1]}"
-            item.setToolTip(tip)
+            item.setToolTip(f"{tip}\nPress Delete to remove it from the project")
             item.setSelected(name == current)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        chosen = self.selectedItems()
+        if event.key() == Qt.Key.Key_Delete and chosen:
+            if not event.isAutoRepeat():
+                self.delete_requested.emit(Path(chosen[0].data(PATH_ROLE)[0]))
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _chosen(self, item: QListWidgetItem) -> None:
         self.image_chosen.emit(Path(item.data(PATH_ROLE)[0]))
