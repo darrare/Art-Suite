@@ -2,8 +2,8 @@
 rem Double-click to open ArtSuite.
 cd /d "%~dp0"
 if not exist "venv\Scripts\pythonw.exe" (
-    echo ArtSuite's "venv" folder is missing, so it can't start.
-    echo Ask Claude to set it up again from requirements.txt.
+    echo ArtSuite isn't set up yet.
+    echo Double-click setup.bat first. It only has to run once.
     pause
     exit /b 1
 )
