@@ -245,6 +245,15 @@ def load_project(folder: Path) -> Project:
         ) from error
 
 
+def picture_file_name(text: str) -> str:
+    """A file name for a picture that has none yet, from what the user calls it."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", text)
+    name = " ".join(name.split()).strip(". ")[:80].strip()
+    if not name or name.split(".")[0].lower() in _RESERVED_NAMES:
+        name = f"picture {name}".strip()
+    return f"{name}.png"
+
+
 def import_image(project: Project, source: Path) -> Path:
     """Copy an image into the project's input folder and return the copy's path.
 

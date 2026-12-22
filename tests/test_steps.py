@@ -60,6 +60,7 @@ def test_steps_survive_save_and_load(project: Project) -> None:
             "button",
             "play",
             part="hover",
+            chosen=True,
         ),
         "plain é.jpg": ImageRecord(),
     }

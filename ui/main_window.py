@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from dataclasses import asdict, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
-from PySide6.QtCore import QEvent, QMimeData, QSettings, Qt, QTimer
+from PySide6.QtCore import QEvent, QMimeData, QObject, QSettings, Qt, QTimer
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -16,9 +17,11 @@ from PySide6.QtGui import (
     QKeySequence,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QDockWidget,
     QFileDialog,
+    QInputDialog,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -51,6 +54,7 @@ from core.project import (
     import_image,
     list_projects,
     load_project,
+    picture_file_name,
     save_project,
 )
 from core.prompts import BACKGROUND_COLOURS
@@ -79,7 +83,7 @@ from core.steps import (
     steps_for_another,
     usual_from,
 )
-from core.terrain import build_level
+from core.terrain import build_level, shows_pieces
 from core.ui_kit import (
     FILL,
     FRAME,
@@ -96,7 +100,7 @@ from ui.frame_panel import GUIDES_USED, FramePanel
 from ui.image_strip import ImageStrip
 from ui.level_window import LevelWindow
 from ui.output_dialog import OutputDialog, move_to_recycle_bin
-from ui.panels import CUT, FINISHED, ORIGINAL, ImageInfoPanel, ViewPanel
+from ui.panels import CUT, FINISHED, ORIGINAL, PicturePanel
 from ui.project_dialog import ProjectDialog
 from ui.prompt_panel import PromptPanel
 from ui.resize_panel import ResizePanel
@@ -117,6 +121,10 @@ PAINTED_SHARPEN = 35  # brings back what shrinking to about 64 px softens
 def _dropped_files(mime: QMimeData) -> list[Path]:
     return [Path(url.toLocalFile()) for url in mime.urls() if url.isLocalFile()]
 
+
+STRETCHABLE = ("frame", *KINDS)  # the types that the Frame tab is for
+GEOMETRY_KEY, LAYOUT_KEY = "window/geometry", "window/panels"
+LAYOUT_VERSION = 1  # raise it when panels are added, renamed or removed
 WORKING = "Making the platform pieces. With many pictures this takes a few seconds."
 
 
@@ -159,12 +167,13 @@ class MainWindow(QMainWindow):
         self._panels_menu = self.menuBar().addMenu("&Panels")
         self._build_actions()
 
-        self.view_panel = ViewPanel()
+        self.export_panel = ExportPanel()
+        self.view_panel = PicturePanel(self.export_panel.kind)
         self.view_panel.background_changed.connect(self.canvas.set_canvas_background)
         self.view_panel.fit_requested.connect(self.canvas.fit_to_view)
         self.view_panel.actual_size_requested.connect(self.canvas.show_actual_size)
         self.canvas.zoom_changed.connect(self.view_panel.show_zoom)
-        self.view_dock = self.add_panel("View", self.view_panel)
+        self.view_dock = self.add_panel("Picture", self.view_panel)
 
         self.background_panel = BackgroundPanel()
         self.background_dock = self.add_panel("Background", self.background_panel)
@@ -182,7 +191,6 @@ class MainWindow(QMainWindow):
         self.level_window = LevelWindow(self)
         self.true_size = TrueSizeView()
         self._connect_session()
-        self.export_panel = ExportPanel()
         self.export_panel.details_changed.connect(self._asset_details_changed)
         self.export_panel.export_requested.connect(self._export)
         self.export_panel.review_requested.connect(self._review_output)
@@ -190,9 +198,6 @@ class MainWindow(QMainWindow):
         self.setTabPosition(
             Qt.DockWidgetArea.RightDockWidgetArea, QTabWidget.TabPosition.North
         )
-
-        self.info_panel = ImageInfoPanel()
-        self.add_panel("Image", self.info_panel)
 
         self.prompt_panel = PromptPanel()
         self.prompt_panel.changed.connect(self._save_soon)
@@ -232,19 +237,36 @@ class MainWindow(QMainWindow):
             (export_dock, FINISHED),
         ):
             dock.visibilityChanged.connect(
-                lambda visible, shown=stage: visible and self.view_panel.set_stage(shown)
+                lambda visible, dock=dock, stage=stage: visible
+                and self._tab_opened(dock, stage)
             )
+        self._sheet_dock, self._frame_dock = sheet_dock, frame_dock
+        self._tile_dock, self._save_dock = tile_dock, export_dock
+        self._tab: QDockWidget = self.background_dock  # the tool in front
+        self._last_type = ""  # of the image that was open before
         self.resizeDocks(
-            [self.view_dock, self.background_dock], [230, 480], Qt.Orientation.Vertical
+            [self.view_dock, self.background_dock], [215, 560], Qt.Orientation.Vertical
         )
-        self.resizeDocks([images_dock], [140], Qt.Orientation.Vertical)
+        self.resizeDocks([images_dock], [255], Qt.Orientation.Vertical)  # two rows
         # Wide enough to show the name of every tab in full.
         self.resizeDocks([self.view_dock], [440], Qt.Orientation.Horizontal)
         self.resizeDocks(
             [images_dock, true_size_dock], [420, 200], Qt.Orientation.Horizontal
         )
+        for box in (self.prompt_panel.subject, self.export_panel.name):
+            box.installEventFilter(self)
+        self._show_tabs(None)
+        self._panels_menu.addSeparator()
+        self._add_action(
+            self._panels_menu,
+            "&Put everything back in place",
+            QKeySequence(),
+            self._reset_layout,
+        )
         self._update_title()
         self._steps_changed()
+        self._first_layout = self.saveState(LAYOUT_VERSION)
+        self._restore_layout()
         self.statusBar().showMessage(
             "Wheel to zoom. Hold the middle button, or Space and drag, to move around."
         )
@@ -262,6 +284,62 @@ class MainWindow(QMainWindow):
         self.addDockWidget(area, dock)
         self._panels_menu.addAction(dock.toggleViewAction())
         return dock
+
+    # --- Tabs that suit the image ---
+
+    def _tab_opened(self, dock: QDockWidget, stage: str) -> None:
+        self._tab = dock
+        self.view_panel.set_stage(stage)
+
+    def _show_tabs(self, asset_type: str | None) -> None:
+        """Only offer the tools that do something for this type of asset."""
+        for dock, useful in (
+            (self._sheet_dock, asset_type != "terrain"),
+            (self._frame_dock, asset_type in STRETCHABLE),
+            (self._tile_dock, asset_type in ("tile", "terrain")),
+        ):
+            dock.toggleViewAction().setVisible(useful)
+            if dock.isHidden() == useful:
+                dock.setVisible(useful)
+
+    def _go_to_tab(self, asset_type: str, chosen: bool = False) -> None:
+        """Open the tool that matters most for this type.
+
+        Going through several images of one type, the same tool stays in front.
+        ``chosen`` means that the user just picked this type.
+        """
+        stay = asset_type == self._last_type and self._tab is not self._save_dock
+        before = self._tab
+        self._last_type = asset_type
+        self._show_tabs(asset_type)
+        if stay and not chosen and not before.isHidden():
+            front = before
+        elif asset_type in STRETCHABLE:
+            front = self._frame_dock
+        elif asset_type in ("tile", "terrain"):
+            front = self._tile_dock
+        else:
+            front = self.background_dock
+        if not front.isHidden():  # the user may have closed it, and Qt mixes up its
+            front.raise_()  # tabs when a hidden one is brought forward
+
+    def _restore_layout(self) -> None:
+        """Put the window and its panels where they were last time."""
+        geometry = self._settings.value(GEOMETRY_KEY)
+        state = self._settings.value(LAYOUT_KEY)
+        if geometry is not None:
+            self.restoreGeometry(geometry)
+        if state is not None and self.restoreState(state, LAYOUT_VERSION):
+            self._show_tabs(None)
+            if not self.background_dock.isHidden():
+                self.background_dock.raise_()
+
+    def _reset_layout(self) -> None:
+        self.restoreState(self._first_layout, LAYOUT_VERSION)
+        if self._image_name is None:
+            self._show_tabs(None)
+        else:
+            self._go_to_tab(self._record().asset_type, chosen=True)
 
     # --- Editing ---
 
@@ -285,9 +363,6 @@ class MainWindow(QMainWindow):
         self.sheet_panel.reset_requested.connect(
             lambda: self._sheet_changed(session.start.sheet, "")
         )
-        self.resize_panel.type_changed.connect(
-            lambda kind: self.export_panel.set_type(kind)
-        )
         self.frame_panel.settings_changed.connect(
             lambda frame, key: session.change(
                 replace(session.steps, frame=frame), key or None
@@ -295,9 +370,6 @@ class MainWindow(QMainWindow):
         )
         self.frame_panel.reset_requested.connect(
             lambda: session.change(replace(session.steps, frame=session.start.frame))
-        )
-        self.frame_panel.make_frame_requested.connect(
-            lambda: self.export_panel.set_type("frame")
         )
         self.frame_panel.test_requested.connect(self._open_stretch_test)
         self.tile_panel.settings_changed.connect(
@@ -308,12 +380,6 @@ class MainWindow(QMainWindow):
         self.tile_panel.drag_ended.connect(session.end_merge)
         self.tile_panel.reset_requested.connect(
             lambda: session.change(replace(session.steps, tile=session.start.tile))
-        )
-        self.tile_panel.make_tile_requested.connect(
-            lambda: self.export_panel.set_type("tile")
-        )
-        self.tile_panel.make_terrain_requested.connect(
-            lambda: self.export_panel.set_type("terrain")
         )
         self.tile_panel.region_requested.connect(
             lambda: self.view_panel.set_stage(CUT)
@@ -502,7 +568,6 @@ class MainWindow(QMainWindow):
         self.resize_panel.show_settings(
             steps.resize,
             self.session.spec,
-            self._record().asset_type,
             repeats=self.session.spec.is_terrain
             or (self.session.spec.is_tile and steps.tile.enabled),
         )
@@ -606,6 +671,8 @@ class MainWindow(QMainWindow):
         before, source = self._record(), self.session.source
         record = replace(before, asset_type=asset_type, asset_name=name, part=part)
         new_type = asset_type != before.asset_type
+        if new_type:
+            record = replace(record, chosen=True)
         if new_type and asset_type in KINDS:
             who = as_type(asset_type, suggest_name(name))
             record = replace(record, asset_name=who.name, part=who.part)
@@ -638,7 +705,9 @@ class MainWindow(QMainWindow):
                 record.part,
             )
         self._relate()
-        self._steps_changed()  # so both panels show the same type
+        self._steps_changed()  # so every panel shows the same type
+        if new_type and source is not None:
+            self._go_to_tab(asset_type, chosen=True)
 
     # --- Buttons, bars and other sets ---
 
@@ -827,7 +896,7 @@ class MainWindow(QMainWindow):
                     self,
                     "Couldn't save the button",
                     f"More than one picture is marked {part}: {', '.join(names)}. "
-                    "Change the part of one of them in the Save tab.",
+                    "Change the Part of one of them at the top right.",
                 )
                 return []
         record = self._record_for(image_name)
@@ -867,7 +936,8 @@ class MainWindow(QMainWindow):
         whole_sheet = self._is_sheet and not steps.sheet.enabled
         if not whole_sheet and record.part != FILL:
             self._work.usual[record.asset_type] = usual_from(steps)
-            if record.asset_type not in KINDS:  # those are known by their file names
+            # Buttons and bars are known by their file names, platforms by their looks.
+            if record.asset_type not in (*KINDS, "terrain"):
                 self._work.last_type = record.asset_type
         self._refresh_images()
         if len(saved) == 1:
@@ -1162,7 +1232,7 @@ class MainWindow(QMainWindow):
         self.canvas.set_guides(None)
         self.true_size.show_asset(None)
         self.canvas.clear_image()
-        self.info_panel.clear()
+        self.view_panel.clear()
         self.export_panel.show_asset(self.project, None)
         self._update_title()
 
@@ -1217,6 +1287,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._save_now()
+        self._settings.setValue(GEOMETRY_KEY, self.saveGeometry())
+        self._settings.setValue(LAYOUT_KEY, self.saveState(LAYOUT_VERSION))
         self.session.shut_down()
         super().closeEvent(event)
 
@@ -1245,6 +1317,7 @@ class MainWindow(QMainWindow):
             self.view_panel.toggle_original()
         self.canvas.set_image(rgba)
         self.background_panel.set_image(rgba)
+        self._recognise(rgba)
         record = self._record()
         self.export_panel.show_asset(
             self.project,
@@ -1261,8 +1334,9 @@ class MainWindow(QMainWindow):
         steps = record.steps if record.touched else None
         self.session.open(rgba, start, steps, self._spec())
         self._relate()
+        self._go_to_tab(record.asset_type)
         self._refresh_images()
-        self.info_panel.show_image(path.name, width, height, has_transparency(rgba))
+        self.view_panel.show_image(path.name, width, height, has_transparency(rgba))
         self._update_title()
         self.statusBar().showMessage(
             f"Opened {path.name} from {self.project.name}'s input folder."
@@ -1271,6 +1345,65 @@ class MainWindow(QMainWindow):
             8000,
         )
         return True
+
+    def _recognise(self, rgba: np.ndarray) -> None:
+        """Notice platform pieces, unless the user already decided what this is."""
+        record = self._record()
+        decided = record.chosen or record.touched or record.exported_ids
+        if decided or record.asset_type in (*KINDS, "terrain") or self.project is None:
+            return
+        if shows_pieces(rgba):
+            self._update_record(replace(record, asset_type="terrain"))
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """Let Ctrl+V add a picture even while the cursor is in a text box."""
+        if event.type() == QEvent.Type.ShortcutOverride and event.matches(
+            QKeySequence.StandardKey.Paste
+        ):
+            copied = QApplication.clipboard().mimeData()
+            if copied.hasImage() and not copied.hasText():
+                event.ignore()
+                return True
+        return super().eventFilter(watched, event)
+
+    def _paste(self) -> None:
+        """Add a copied picture to the project, such as one from Gemini's page."""
+        clipboard = QApplication.clipboard()
+        files = _dropped_files(clipboard.mimeData())
+        if files:
+            self._open_dropped(files)
+            return
+        picture = clipboard.image()
+        if picture.isNull():
+            self.statusBar().showMessage(
+                "There is no picture to paste. In your browser, right-click the "
+                "picture and choose Copy image.",
+                8000,
+            )
+            return
+        if self.project is None:
+            self.statusBar().showMessage(
+                "Open a project before pasting a picture.", 8000
+            )
+            return
+        name, agreed = QInputDialog.getText(
+            self,
+            "Paste a picture",
+            "What does it show? This becomes the file's name.",
+            text=self.prompt_panel.subject.text().strip(),
+        )
+        if not agreed:
+            return
+        folder = self._last_folder
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / picture_file_name(name)
+            if not picture.save(str(path), "PNG"):
+                QMessageBox.warning(
+                    self, "Couldn't paste", "That picture couldn't be read."
+                )
+                return
+            self.open_image(path)
+        self._last_folder = folder
 
     def _image_chosen(self, path: Path) -> None:
         if path.name != self._image_name:  # reopening would lose the undo history
@@ -1383,6 +1516,9 @@ class MainWindow(QMainWindow):
             [QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")]
         )
 
+        self._add_action(
+            self._edit_menu, "&Paste picture", QKeySequence("Ctrl+V"), self._paste
+        )
         self._add_action(
             self._edit_menu,
             "Use my usual &settings on this image",

@@ -82,6 +82,7 @@ class ImageRecord:
     touched: bool = False  # False while it only has automatic starting steps
     part: str = ""  # such as "hover", for types made of several pictures
     saved_steps: Steps | None = None  # the steps those assets were saved with
+    chosen: bool = False  # whether the user picked the type, and not ArtSuite
 
     def asset_id(self) -> str:
         """The ID this image is saved under. Cells of a sheet add their number.
@@ -511,6 +512,7 @@ def save_work(project: Project, work: Work) -> None:
                     "type": record.asset_type,
                     "name": record.asset_name,
                     "part": record.part,
+                    "chosen": record.chosen,
                     "exported_ids": list(record.exported_ids),
                 },
                 **(
@@ -598,6 +600,7 @@ def _record(saved: dict[str, Any]) -> ImageRecord:
         exported_ids=tuple(str(asset_id) for asset_id in exported),
         touched=bool(saved.get("touched", True)),
         saved_steps=as_saved,
+        chosen=bool(asset.get("chosen", False)),
     )
 
 

@@ -371,6 +371,48 @@ def find_backdrop(rgba: np.ndarray) -> str | None:
     return f"#{red:02X}{green:02X}{blue:02X}"
 
 
+def shows_pieces(rgba: np.ndarray) -> bool:
+    """Whether an untouched picture looks like nine platform pieces.
+
+    A sheet of icons can have nine pictures too, but these have straight, filled edges
+    wherever they would meet, and uneven ones on the outside.
+    """
+    solid = rgba[..., 3] >= 128
+    if solid.all():
+        colour = find_backdrop(rgba)
+        if colour is None:
+            return False
+        backdrop = np.array([int(colour[i : i + 2], 16) for i in (1, 3, 5)])
+        solid = np.abs(rgba[..., :3].astype(int) - backdrop).max(axis=2) >= 24
+    cut = np.zeros_like(rgba)
+    cut[solid] = 255
+    boxes = find_pieces(cut)
+    if boxes is None:
+        return False
+    uneven = False
+    for r, row in enumerate(boxes):
+        for c, (left, top, right, bottom) in enumerate(row):
+            piece = solid[top:bottom, left:right]
+            if min(piece.shape) < 16:
+                return False
+            # A little inside, as the very edge of a drawing is soft.
+            sides = {
+                "left": piece[INSET:-INSET, INSET],
+                "right": piece[INSET:-INSET, -INSET - 1],
+                "top": piece[INSET, INSET:-INSET],
+                "bottom": piece[-INSET - 1, INSET:-INSET],
+            }
+            meets = {"left": c > 0, "right": c < 2, "top": r > 0, "bottom": r < 2}
+            for side, line in sides.items():
+                # Grass or stones may leave the outer end of an edge empty.
+                if meets[side] and line.mean() < 0.7:
+                    return False
+            uneven = uneven or piece.mean() < 0.97
+    centre = boxes[1][1]
+    middle = solid[centre[1] : centre[3], centre[0] : centre[2]]
+    return uneven and bool(middle.mean() > 0.97)
+
+
 def find_pieces(cut: np.ndarray) -> list[list[Box]] | None:
     """The nine pieces by row, or None. Rows with more or fewer pieces are ignored."""
     solid = (cut[..., 3] >= 128).astype(np.uint8)

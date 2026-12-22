@@ -93,6 +93,7 @@ class ImageStrip(QScrollArea):
         self._keys: list[Key] = []
         self._marks: tuple[object, ...] | None = None  # what is on screen now
         self._changed: frozenset[str] = frozenset()
+        self._current: str | None = None
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -169,6 +170,20 @@ class ImageStrip(QScrollArea):
             for item in self._items(group):
                 self._describe(item, exported, current)
         self._show_headings(len(waiting), len(done))
+        if current != self._current:
+            self._current = current
+            # Once Qt has given the thumbnails their places.
+            QTimer.singleShot(0, self._show_current)
+
+    def _show_current(self) -> None:
+        """Scroll to the open image."""
+        for group in (self.to_do, self.done):
+            for item in group.selectedItems():
+                area = group.visualItemRect(item)
+                middle = group.mapTo(self.widget(), area.center())
+                self.ensureVisible(
+                    middle.x(), middle.y(), area.width() // 2, area.height() // 2
+                )
 
     def _fill(self, group: _Group, keys: list[Key]) -> None:
         if keys != [item.data(PATH_ROLE) for item in self._items(group)]:

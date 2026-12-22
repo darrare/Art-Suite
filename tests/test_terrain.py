@@ -41,6 +41,7 @@ from core.terrain import (
     ground_shape,
     most_looks,
     sample_ground,
+    shows_pieces,
     simplify,
 )
 from core.tile import TileSettings
@@ -134,6 +135,24 @@ def test_background_of_any_even_colour_is_found() -> None:
     noisy = np.random.default_rng(0).integers(0, 256, (90, 90, 4), np.uint8)
     noisy[..., 3] = 255
     assert fit_terrain(Steps(), noisy) == Steps()
+
+
+def test_platform_pieces_are_recognised() -> None:
+    drawn = drawing()
+    assert shows_pieces(drawn)
+    on_white = np.full_like(drawn, 255)
+    on_white[drawn[..., 3] > 0] = drawn[drawn[..., 3] > 0]
+    assert shows_pieces(on_white)
+
+
+def test_nine_icons_are_not_platform_pieces() -> None:
+    y, x = np.mgrid[0:420, 0:420]
+    apart = np.hypot(x % 140 - 70, y % 140 - 70)
+    for solid in (apart < 50, np.maximum(abs(x % 140 - 70), abs(y % 140 - 70)) < 50):
+        picture = np.zeros((420, 420, 4), np.uint8)
+        picture[solid] = (150, 60, 60, 255)  # round ones, then plain squares
+        assert not shows_pieces(picture)
+    assert not shows_pieces(np.zeros((200, 200, 4), np.uint8))
 
 
 def test_size_and_surface(terrain: Terrain) -> None:

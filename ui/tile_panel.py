@@ -89,8 +89,6 @@ class TilePanel(QScrollArea):
     """Edits the tile settings of the open image."""
 
     settings_changed = Signal(object, str)  # new settings, key for merging undo
-    make_tile_requested = Signal()
-    make_terrain_requested = Signal()
     region_requested = Signal()  # the user is about to choose a part
     test_requested = Signal()
     pictures_wanted = Signal()  # call ``list_pictures`` before returning
@@ -111,25 +109,6 @@ class TilePanel(QScrollArea):
         content = QWidget()
         self.setWidget(content)
         layout = QVBoxLayout(content)
-
-        self._not_tile = QWidget()
-        other = QVBoxLayout(self._not_tile)
-        other.setContentsMargins(0, 0, 0, 0)
-        hint = QLabel("These tools are for ground, walls and other repeating surfaces.")
-        hint.setWordWrap(True)
-        other.addWidget(hint)
-        self.make_tile = QPushButton("This image is a tile")
-        self.make_tile.setToolTip("Changes the asset's type to Tile.")
-        self.make_tile.clicked.connect(self.make_tile_requested)
-        other.addWidget(self.make_tile)
-        self.make_terrain = QPushButton("This image shows platform pieces")
-        self.make_terrain.setToolTip(
-            "For a picture of nine separate pieces: the corners, edges and inside of a "
-            "platform. They become a set that builds a platform of any shape."
-        )
-        self.make_terrain.clicked.connect(self.make_terrain_requested)
-        other.addWidget(self.make_terrain)
-        layout.addWidget(self._not_tile)
 
         self._tools = QWidget()
         layout.addWidget(self._tools)
@@ -255,7 +234,6 @@ class TilePanel(QScrollArea):
         self._settings = settings
         self._showing = True
         self._terrain = spec.is_terrain
-        self._not_tile.setVisible(not (spec.is_tile or spec.is_terrain))
         self._tools.setVisible(spec.is_tile or spec.is_terrain)
         self.enabled_box.setVisible(spec.is_tile)
         self.enabled_box.setChecked(settings.enabled)

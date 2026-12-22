@@ -274,6 +274,16 @@ Added after the first try: several versions of each piece, from which Godot pick
 
 Not included: slopes, and one kind of ground blending into another.
 
+## Usability review
+
+**Built**, after all phases were done:
+
+- One **Type** choice, at the top right. It decides which tabs are offered, and the tab that matters most opens by itself
+- Pictures of nine platform pieces are recognised, unless the user already picked a type
+- Ctrl+V adds a copied picture to the project, after asking for a name
+- The window and its panels stay where they were left. Panels > "Put everything back in place" undoes that
+- The project images scroll to the open one, and the prompt wording is folded away
+
 ## Ideas for later
 
 Not planned. Ask before building any of these.

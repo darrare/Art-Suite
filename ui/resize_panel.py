@@ -22,11 +22,9 @@ from PySide6.QtWidgets import (
 )
 
 from core.outline import MAX_WIDTH, OutlineSettings
-from core.project import ASSET_TYPES
 from core.resize import OutputSpec, ResizeSettings, is_pixel_art
 from core.sheet import Piece
 from ui.background_panel import LabelledSlider
-from ui.export_panel import TYPE_LABELS
 from ui.project_dialog import SizeEdit
 
 ALIGNMENTS = (("Centre", "centre"), ("Bottom", "bottom"))
@@ -37,7 +35,6 @@ class ResizePanel(QScrollArea):
 
     settings_changed = Signal(object, str)  # new settings, key for merging undo
     outline_changed = Signal(object, str)
-    type_changed = Signal(str)
     drag_ended = Signal()
     reset_requested = Signal()
 
@@ -76,12 +73,6 @@ class ResizePanel(QScrollArea):
         self._form = QFormLayout()
         options.addLayout(self._form)
 
-        self.type_choice = QComboBox()
-        self.type_choice.setToolTip("Decides the project's usual size for this image.")
-        for kind in ASSET_TYPES:
-            self.type_choice.addItem(TYPE_LABELS[kind], kind)
-        self.type_choice.currentIndexChanged.connect(self._type_edited)
-        self._form.addRow("Type", self.type_choice)
 
         self.size_choice = QComboBox()
         self.size_choice.addItems(["", "Custom"])
@@ -219,7 +210,7 @@ class ResizePanel(QScrollArea):
         self.reset_button = reset
         layout.addWidget(reset)
         layout.addStretch()
-        for choice in (self.type_choice, self.size_choice, self.align):
+        for choice in (self.size_choice, self.align):
             choice.setSizeAdjustPolicy(
                 QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
             )
@@ -288,7 +279,6 @@ class ResizePanel(QScrollArea):
         self,
         settings: ResizeSettings,
         spec: OutputSpec,
-        asset_type: str,
         repeats: bool = False,
     ) -> None:
         """Display settings, such as after an undo.
@@ -300,7 +290,6 @@ class ResizePanel(QScrollArea):
         self._spec = spec
         self.enabled_box.setChecked(settings.enabled)
         self._options.setEnabled(settings.enabled)
-        self.type_choice.setCurrentIndex(ASSET_TYPES.index(asset_type))
         self.size_choice.setItemText(
             0, f"Project's size ({spec.size[0]} x {spec.size[1]})"
         )
@@ -338,10 +327,6 @@ class ResizePanel(QScrollArea):
     def _change(self, key: str = "", **values: object) -> None:
         if not self._showing:
             self.settings_changed.emit(replace(self._settings, **values), key)
-
-    def _type_edited(self) -> None:
-        if not self._showing:
-            self.type_changed.emit(self.type_choice.currentData())
 
     def _size_mode_edited(self, index: int) -> None:
         self._change(size=self._spec.size if index == 1 else None)

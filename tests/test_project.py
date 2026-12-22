@@ -14,6 +14,7 @@ from core.project import (
     create_project,
     default_asset_sizes,
     import_image,
+    picture_file_name,
     list_projects,
     load_project,
     parse_colours,
@@ -128,3 +129,17 @@ def test_import_never_overwrites(project: Project, tmp_path: Path) -> None:
     assert first.read_bytes() == b"first"
     assert second.read_bytes() == b"other"
     assert source.read_bytes() == b"other"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("copper ore", "copper ore.png"),
+        ('  a/b: "c"?  ', "a b c.png"),
+        ("..", "picture.png"),
+        ("", "picture.png"),
+        ("con", "picture con.png"),
+    ],
+)
+def test_pasted_pictures_get_a_usable_file_name(text: str, expected: str) -> None:
+    assert picture_file_name(text) == expected

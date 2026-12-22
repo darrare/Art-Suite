@@ -65,7 +65,6 @@ class FramePanel(QScrollArea):
     """Edits the frame settings of the open image."""
 
     settings_changed = Signal(object, str)  # new settings, key for merging undo
-    make_frame_requested = Signal()
     test_requested = Signal()
     reset_requested = Signal()
 
@@ -83,18 +82,6 @@ class FramePanel(QScrollArea):
         content = QWidget()
         self.setWidget(content)
         layout = QVBoxLayout(content)
-
-        self._not_frame = QWidget()
-        other = QVBoxLayout(self._not_frame)
-        other.setContentsMargins(0, 0, 0, 0)
-        hint = QLabel("These tools are for menu borders, panels, buttons and bars.")
-        hint.setWordWrap(True)
-        other.addWidget(hint)
-        self.make_frame = QPushButton("This image is a frame")
-        self.make_frame.setToolTip("Changes the asset's type to Frame.")
-        self.make_frame.clicked.connect(self.make_frame_requested)
-        other.addWidget(self.make_frame)
-        layout.addWidget(self._not_frame)
 
         self._tools = QWidget()
         layout.addWidget(self._tools)
@@ -246,7 +233,6 @@ class FramePanel(QScrollArea):
         """Display settings, such as after an undo."""
         self._settings = settings
         self._showing = True
-        self._not_frame.setVisible(not spec.is_frame)
         self._tools.setVisible(spec.is_frame)
         self._bar_options.setVisible(spec.has_opening)
         self.auto_inset.setChecked(settings.fill_inset is None)

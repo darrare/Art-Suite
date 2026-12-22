@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -165,7 +166,7 @@ class PromptPanel(QScrollArea):
         layout.addWidget(self._no_project)
 
         self._body = QWidget()
-        layout.addWidget(self._body)
+        layout.addWidget(self._body, 1)
         layout.addStretch()
         body = QVBoxLayout(self._body)
         body.setContentsMargins(0, 0, 0, 0)
@@ -196,13 +197,20 @@ class PromptPanel(QScrollArea):
         self.result.setReadOnly(True)
         self.result.setAcceptDrops(False)
         self.result.setMinimumHeight(230)
-        self.result.setToolTip("Change it by editing the parts below.")
-        body.addWidget(self.result)
+        self.result.setToolTip("Change it with “Edit the wording” below.")
+        body.addWidget(self.result, 1)
         self.copy_button = QPushButton("Copy prompt")
         self.copy_button.clicked.connect(self._copy)
         body.addWidget(self.copy_button)
 
         body.addSpacing(12)
+        self.more = QToolButton()
+        self.more.setText("Edit the wording")
+        self.more.setAutoRaise(True)
+        self.more.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.more.setToolTip("Shows the texts that every prompt in this project uses.")
+        self.more.clicked.connect(lambda: self._fold(self.type_editor.isHidden()))
+        body.addWidget(self.more)
         self.type_editor = WordingEditor(
             "", "Layout rules for this kind of image. Saved with the project."
         )
@@ -225,7 +233,25 @@ class PromptPanel(QScrollArea):
         for editor in (self.type_editor, self.style_editor):
             editor.edited.connect(self._update_result)
             editor.edited.connect(self.changed)
+        self._fold(False)
         self.set_project(None)
+
+    def _fold(self, shown: bool) -> None:
+        """Show or hide the texts that are rarely edited."""
+        arrow = Qt.ArrowType.DownArrow if shown else Qt.ArrowType.RightArrow
+        self.more.setArrowType(arrow)
+        self.type_editor.setVisible(shown)
+        self.style_editor.setVisible(shown)
+
+    def _mention_offers(self) -> None:
+        """Say so on the button when there is a newer suggestion behind it."""
+        editors = (self.type_editor, self.style_editor)
+        waiting = any(not editor.offer.isHidden() for editor in editors)
+        self.more.setText(
+            "Edit the wording (there is a new suggestion)"
+            if waiting
+            else "Edit the wording"
+        )
 
     def set_project(self, project: Project | None) -> None:
         """Show another project's prompts."""
@@ -263,6 +289,7 @@ class PromptPanel(QScrollArea):
     def _update_result(self) -> None:
         if self._project is None:
             return
+        self._mention_offers()
         subject = self.subject.text()
         self.result.setPlainText(
             build_prompt(self._project, self.type_choice.currentData(), subject)

@@ -38,7 +38,10 @@ PART_LABELS = {
 
 
 class ExportPanel(QWidget):
-    """Chooses an asset's type and name, and shows the ID the game will use."""
+    """Chooses an asset's type and name, and shows the ID the game will use.
+
+    The type is in ``kind``, a separate widget to place elsewhere.
+    """
 
     details_changed = Signal(str, str, str)  # asset type, name, part
     export_requested = Signal()
@@ -50,21 +53,29 @@ class ExportPanel(QWidget):
         self._size: Size | None = None
         self._cells = 0  # in the grid, or 0 if the image isn't split
 
-        layout = QVBoxLayout(self)
-        form = QFormLayout()
-        layout.addLayout(form)
+        # The main window shows this part at the top, for every tool.
+        self.kind = QWidget()
+        kind_form = QFormLayout(self.kind)
+        kind_form.setContentsMargins(0, 0, 0, 0)
         self.type_choice = QComboBox()
-        self.type_choice.setToolTip("What the game will use this image for.")
+        self.type_choice.setToolTip(
+            "What the game will use this picture for. It decides which tabs you see, "
+            "and the usual size."
+        )
         for kind in ASSET_TYPES:
             self.type_choice.addItem(TYPE_LABELS[kind], kind)
-        form.addRow("Type", self.type_choice)
-        self._form = form
+        kind_form.addRow("Type", self.type_choice)
+        self._kind_form = kind_form
         self.part_choice = QComboBox()
         self.part_choice.setToolTip("Which picture of the button or bar this is.")
         self.part_choice.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
-        form.addRow("Part", self.part_choice)
+        kind_form.addRow("Part", self.part_choice)
+
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        layout.addLayout(form)
         self.name = QLineEdit()
         self.name.setPlaceholderText("such as: copper ore")
         self.name.setToolTip("What it is, in a word or two.")
@@ -153,7 +164,7 @@ class ExportPanel(QWidget):
         for part in kind.parts if kind else ():
             self.part_choice.addItem(PART_LABELS[part], part)
         self.part_choice.setCurrentIndex(max(self.part_choice.findData(chosen), 0))
-        self._form.setRowVisible(self.part_choice, kind is not None)
+        self._kind_form.setRowVisible(self.part_choice, kind is not None)
 
     def show_set(self, text: str) -> None:
         """Say which other pictures belong with this one."""
