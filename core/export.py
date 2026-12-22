@@ -31,6 +31,8 @@ Manifest layout, version 1 (``output/ui_manifest.json``)::
           "terrain": {                     # platform pieces only
             "tile_width": 64,              # of one piece. The picture holds 47 of
             "tile_height": 64,             # them, in 8 columns and 6 rows
+            "versions": 3,                 # sets of 47, below each other, from which
+                                           # the game picks at random
             "surface": {"left", "top", "right", "bottom"}   # how far from each open
                                            # side of a piece the solid ground starts
           },
@@ -121,6 +123,7 @@ class OutputItem:
     is_listed: bool
     description: str = ""
     is_padded: bool = False
+    tile: tuple[int, int] | None = None  # the size of one tile of platform pieces
 
 
 def _snake_case(text: str) -> str:
@@ -273,8 +276,11 @@ def list_output(project: Project) -> list[OutputItem]:
         text = ""
         if entry is not None:
             text = entry.get("description") or default_description(asset_id, entry)
+        tile = None
+        if entry is not None and "terrain" in entry:
+            tile = (entry["terrain"]["tile_width"], entry["terrain"]["tile_height"])
         items.append(
-            OutputItem(asset_id, path, kind, size, entry is not None, text, padded)
+            OutputItem(asset_id, path, kind, size, entry is not None, text, padded, tile)
         )
     return items
 

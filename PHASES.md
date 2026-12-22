@@ -17,7 +17,7 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 | 8b. Buttons and bars | Built, needs a try with real bar art |
 | 8c. Pixel art checkbox | Built, needs a try with real Gemini pixel art |
 | 9. Seamless tiles | Done |
-| 9b. Platform pieces | Built, needs a try by hand |
+| 9b. Platform pieces | Done. Versions of each piece need a try by hand |
 
 ## Decisions that span phases
 
@@ -270,13 +270,15 @@ Done when: a platform drawn in Godot has the right corners and edges, and a char
 
 **Built.** In the Tile tab, with the work in `core/terrain.py`. Real Godot 4.8 picked the same piece as ArtSuite for every tile of a test level, and a falling box landed on the surface.
 
-Not included: slopes, several looks for the same piece, and one kind of ground blending into another.
+Added after the first try: several versions of each piece (3 by default, up to 6), from which Godot picks at random, so large areas don't look like a grid. They come from the same picture, by sliding and mirroring the art inside each piece while keeping its edges. Other pictures of the same platform can be added for new details, and the Tile tab copies a Gemini prompt for one. Manifest addition: `terrain.versions`.
+
+Not included: slopes, and one kind of ground blending into another.
 
 ## Ideas for later
 
 Not planned. Ask before building any of these.
 
-- Slopes, and several looks for the same platform piece so the repeat is harder to notice
+- Slopes for platform pieces
 - Colour adjustment and matching one asset's colours to another
 - Drop shadows
 - Typing or pasting a separate name for each cell of a sheet

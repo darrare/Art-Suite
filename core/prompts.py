@@ -194,6 +194,19 @@ def type_text(project: Project, prompt_type: PromptType) -> str:
     return wording.text(suggest_type_text(project, prompt_type))
 
 
+def another_version_text() -> str:
+    """What to ask Gemini for with a finished picture of platform pieces attached."""
+    return (
+        "Make another version of the attached picture, for the same game. Keep the "
+        "nine separate pieces in exactly the same places, at exactly the same size and "
+        "with the same outlines. Keep the colours, lighting, painting style and plain "
+        "background the same too. Only change the small details inside the pieces: "
+        "move, reshape or swap the stones, cracks, plants and blades of grass. The "
+        "walkable surface stays at the same height, and the edges where pieces would "
+        "meet stay cut straight. Add no other pieces, labels or lines."
+    )
+
+
 def build_prompt(project: Project, prompt_type: PromptType, subject: str) -> str:
     """Assemble the full prompt to paste into Gemini."""
     subject = subject.strip().rstrip(".") or SUBJECT_PLACEHOLDER

@@ -50,7 +50,7 @@ from core.resize import (
     is_pixel_art,
 )
 from core.sheet import MAX_CELLS, Piece, SheetSettings, split_sheet
-from core.terrain import find_backdrop, finish_terrain
+from core.terrain import MAX_VERSIONS, find_backdrop, finish_terrain
 from core.tile import TileSettings, find_sky, finish_tile
 from core.ui_kit import FILL, FRAME, KINDS, default_opening, find_opening, match_parts
 
@@ -123,6 +123,8 @@ class Shared:
 
     angle: float = 0.0
     fit: Fit | None = None
+    # Platform pieces: other pictures by name, cut out, or None for a missing one.
+    extra: tuple[tuple[str, np.ndarray | None], ...] = ()
 
 
 def output_spec(project: Project, asset_type: str, part: str = "") -> OutputSpec:
@@ -204,7 +206,14 @@ def finish(
     has no ``terrain``.
     """
     if spec.is_terrain:
-        terrain = finish_terrain(cut, steps.tile.join, steps.resize, spec)
+        terrain = finish_terrain(
+            cut,
+            steps.tile.join,
+            steps.resize,
+            spec,
+            steps.tile.versions,
+            shared.extra if shared else (),
+        )
         return [Piece(terrain.pixels if terrain else cut, terrain=terrain)]
     pieces = split_sheet(cut, steps.sheet) if steps.sheet.enabled else [Piece(cut)]
     return [
@@ -257,9 +266,11 @@ def _opening(pixels: np.ndarray, settings: FrameSettings) -> Guides:
     return find_opening(pixels) or default_opening(pixels)
 
 
-def apply_steps(rgba: np.ndarray, steps: Steps, spec: OutputSpec) -> list[Piece]:
+def apply_steps(
+    rgba: np.ndarray, steps: Steps, spec: OutputSpec, shared: Shared | None = None
+) -> list[Piece]:
     """Run every tool, in the fixed order, on an untouched source image."""
-    return finish(cut_out(rgba, steps), steps, spec)
+    return finish(cut_out(rgba, steps), steps, spec, shared)
 
 
 def steps_for_another(steps: Steps, colours: tuple[str, ...]) -> Steps:
@@ -275,7 +286,7 @@ def steps_for_another(steps: Steps, colours: tuple[str, ...]) -> Steps:
         steps,
         background=background,
         frame=for_another(steps.frame),
-        tile=replace(steps.tile, region=None),
+        tile=replace(steps.tile, region=None, extra=()),
     )
 
 
@@ -378,7 +389,7 @@ def usual_from(steps: Steps) -> Steps:
         resize=replace(steps.resize, block=0.0, shift_x=0, shift_y=0),
         outline=steps.outline,
         frame=for_another(steps.frame),
-        tile=replace(steps.tile, region=None, repeats=BOTH),
+        tile=replace(steps.tile, region=None, repeats=BOTH, extra=()),
     )
 
 
@@ -399,6 +410,21 @@ def fit_terrain(steps: Steps, rgba: np.ndarray) -> Steps:
     if colour is None:
         return steps
     return replace(steps, background=replace(steps.background, colours=(colour,)))
+
+
+def extra_background(
+    rgba: np.ndarray, own: BackgroundSettings | None, main: BackgroundSettings
+) -> BackgroundSettings:
+    """How to cut out an extra picture of platform pieces.
+
+    ``own`` is what the user chose for that picture, if anything. Otherwise it is
+    treated like the ``main`` picture, whatever colour is behind it.
+    """
+    if own is not None and own.colours:
+        return own
+    colour = find_backdrop(rgba)
+    colours = (colour,) if colour else main.colours
+    return replace(main, colours=colours, holes=())
 
 
 def as_tile(steps: Steps, start: Steps) -> Steps:
@@ -424,11 +450,18 @@ def terrain_details(piece: Piece) -> dict[str, Any]:
             "ArtSuite couldn't find the nine pieces of a platform in this picture. "
             "The Tile tab says what it needs."
         )
+    if piece.terrain.unused:
+        raise ProjectError(
+            "ArtSuite couldn't use the pieces from this extra picture: "
+            f"{', '.join(piece.terrain.unused)}. Untick it in the Tile tab, or open it "
+            "and check that its background is gone."
+        )
     sides = ("left", "top", "right", "bottom")
     return {
         "terrain": {
             "tile_width": piece.terrain.tile[0],
             "tile_height": piece.terrain.tile[1],
+            "versions": piece.terrain.versions,
             "surface": dict(zip(sides, piece.terrain.insets, strict=True)),
         }
     }
@@ -660,11 +693,16 @@ def _tile(saved: dict[str, Any]) -> TileSettings:
         region = (left, top, right, bottom)
         if not all(0 <= share <= 1 for share in region):
             raise ValueError("region is out of range")
+    extra = tuple(saved.get("extra", ()))
+    if not all(isinstance(name, str) and Path(name).name == name for name in extra):
+        raise ValueError("extra pictures must be file names")
     return TileSettings(
         enabled=bool(saved.get("enabled", True)),
         repeats=repeats,
         join=_number(saved, "join", 50, 100),
         region=region,
+        versions=_number(saved, "versions", 3, MAX_VERSIONS, least=1),
+        extra=extra,
     )
 
 

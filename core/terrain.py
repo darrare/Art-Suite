@@ -4,6 +4,10 @@ Gemini draws a corner, edge or middle in each cell of a 3 x 3 arrangement. A lev
 also needs pieces that are only one tile high or wide, which are made from halves of
 the others, and inside corners, where two edges meet. That gives 47: one for each way
 a tile's surroundings can matter, which is what Godot's terrain painting expects.
+
+Large areas look less uniform with several versions of each piece, from which the game
+picks at random. A version has the same edges as the first one, but other art inside,
+so any version of a piece fits next to any version of another.
 """
 
 from __future__ import annotations
@@ -33,6 +37,19 @@ KINDS_PER_SIDE = 4
 INSET = 4  # source pixels to drop where pieces were cut off, as those edges are soft
 
 WORKERS = 4  # pieces to finish at the same time
+MAX_VERSIONS = 6
+RIM = 3  # source pixels at each join that are the same in every version
+RIM_FADE = 0.18  # share of a tile over which a version's own art takes over
+# How to make versions from one picture: slide the art inside the repeating pieces, by
+# shares of a tile, and maybe mirror it.
+CHANGES = (
+    (0.0, 0.0, False),
+    (0.5, 0.5, False),
+    (0.25, 0.3, True),
+    (0.75, 0.2, False),
+    (0.5, 0.75, True),
+    (0.25, 0.7, False),
+)
 INSIDE = 0.25  # share of a tile over which an inside corner blends into it
 
 # Which of the eight tiles around a piece are ground.
@@ -52,13 +69,17 @@ Cells = list[list[np.ndarray]]  # by row, then column
 
 @dataclass(frozen=True, eq=False)
 class Terrain:
-    """A finished set, as one picture of 8 x 6 tiles. See ``LAYOUT``."""
+    """A finished set, as one picture. Each version is 8 x 6 tiles, as in ``LAYOUT``,
+    and they are below each other.
+    """
 
     pixels: np.ndarray
     tile: Size
     # How far the solid ground starts from each open side of a tile, since blades of
     # grass and the like stick out: left, top, right, bottom.
     insets: Guides
+    versions: int = 1
+    unused: tuple[str, ...] = ()  # extra pictures in which no pieces were found
 
 
 def has_before(kind: int) -> bool:
@@ -121,34 +142,61 @@ LAYOUT: dict[Around, tuple[int, int]] = _layout()
 
 
 def finish_terrain(
-    rgba: np.ndarray, join: int, resize: ResizeSettings, spec: OutputSpec
+    rgba: np.ndarray,
+    join: int,
+    resize: ResizeSettings,
+    spec: OutputSpec,
+    versions: int = 1,
+    extra: tuple[tuple[str, np.ndarray | None], ...] = (),
 ) -> Terrain | None:
     """Make the whole set from a cut-out picture, or None if it isn't nine pieces.
 
     ``join`` is 0-100, as for tiles. The size asked for is that of one tile.
+    ``extra`` holds other cut-out pictures of the same platform by name, or None for
+    a missing one. Each gives at least one version.
     """
     size = output_size(resize, spec, spec.size)
-    cells = make_cells(rgba, join, size[0] / size[1])
+    shape = size[0] / size[1]
+    cells = make_cells(rgba, join, shape)
     if cells is None:
         return None
+    sources, unused = [cells], []
+    for name, picture in extra:
+        other = None if picture is None else make_cells(picture, join, shape)
+        if other is None:
+            unused.append(name)
+        else:
+            sources.append(_like(cells, other))
+    count = min(max(versions, len(sources)), MAX_VERSIONS)
+    looks = [_change(source, *how) for how in CHANGES for source in sources][:count]
     # Colours are limited once for the whole set, or neighbours would differ.
     plain = replace(resize, enabled=True, size=size, pixels=False, colour_limit=0)
     free = replace(spec, colours=(), max_colours=None)
     width, height = size
-    pixels = np.zeros((height * SHEET_ROWS, width * SHEET_COLUMNS, 4), np.uint8)
+    pixels = np.zeros((height * SHEET_ROWS * count, width * SHEET_COLUMNS, 4), np.uint8)
 
-    def make(around: Around) -> np.ndarray:
-        field = _surrounded(cells, around, _piece(cells, around))
-        return finish_middle(field, (3, 3), size, plain, free)
+    def make(around: Around) -> list[np.ndarray]:
+        """One piece in every version."""
+        first = _piece(cells, around)
+        pieces = [first] + [
+            _with_rim(first, _piece(look, around), around) for look in looks[1:]
+        ]
+        return [
+            finish_middle(
+                _surrounded(cells, around, piece), (3, 3), size, plain, free
+            )
+            for piece in pieces
+        ]
 
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         finished = list(pool.map(make, LAYOUT))
-    for (column, row), done in zip(LAYOUT.values(), finished, strict=True):
-        y, x = row * height, column * width
-        pixels[y : y + height, x : x + width] = done
+    for (column, row), made in zip(LAYOUT.values(), finished, strict=True):
+        for version, done in enumerate(made):
+            y, x = (row + version * SHEET_ROWS) * height, column * width
+            pixels[y : y + height, x : x + width] = done
     if is_pixel_art(resize, spec):
         pixels = make_crisp(pixels, resize, spec)
-    return Terrain(pixels, size, _insets(pixels, size))
+    return Terrain(pixels, size, _insets(pixels, size), count, tuple(unused))
 
 
 def sample_ground() -> np.ndarray:
@@ -196,7 +244,11 @@ def ground_shape(around: Around, tile: Size, insets: Guides) -> list[tuple[int, 
 
 
 def build_level(terrain: Terrain, ground: np.ndarray) -> np.ndarray:
-    """Draw a level as the game would. ``ground`` says which tiles are filled."""
+    """Draw a level as the game would. ``ground`` says which tiles are filled.
+
+    The versions are picked at random, but the same way every time.
+    """
+    picks = np.random.default_rng(1).integers(0, terrain.versions, ground.shape)
     width, height = terrain.tile
     filled = np.pad(ground.astype(bool), 1)
     steps = {"top": (-1, 0), "bottom": (1, 0), "left": (0, -1), "right": (0, 1)}
@@ -212,6 +264,7 @@ def build_level(terrain: Terrain, ground: np.ndarray) -> np.ndarray:
             )
         )
         c, r = LAYOUT[around]
+        r += int(picks[row, column]) * SHEET_ROWS
         y, x = row * height, column * width
         result[y : y + height, x : x + width] = terrain.pixels[
             r * height : (r + 1) * height, c * width : (c + 1) * width
@@ -562,6 +615,62 @@ def _mitre(above: np.ndarray, beside: np.ndarray) -> np.ndarray:
     result[..., 3] = np.rint(np.maximum(a, b)[..., 0] * 255)
     result[result[..., 3] == 0] = 0
     return result
+
+
+# --- Versions ---
+
+
+def _change(cells: Cells, across: float, down: float, mirrored: bool) -> Cells:
+    """The same art in other places. Only pieces that repeat can slide."""
+    if mirrored:
+        order = (LAST, MIDDLE, FIRST, ONLY)  # a left end becomes a right end
+        cells = [[row[kind][:, ::-1] for kind in order] for row in cells]
+    height, width = cells[0][0].shape[:2]
+    y, x = round(down * height), round(across * width)
+    return [
+        [
+            np.roll(cell, (y if r == MIDDLE else 0, x if c == MIDDLE else 0), (0, 1))
+            for c, cell in enumerate(row)
+        ]
+        for r, row in enumerate(cells)
+    ]
+
+
+def _like(cells: Cells, other: Cells) -> Cells:
+    """Another picture's pieces, in the size and overall colour of the first one's."""
+    height, width = cells[0][0].shape[:2]
+
+    def typical(cell: np.ndarray) -> np.ndarray:
+        solid = cell[..., 3] >= 128
+        return cell[solid, :3].mean(axis=0) if solid.any() else np.zeros(3)
+
+    result = []
+    for row, other_row in zip(cells, other, strict=True):
+        fitted = []
+        for cell, new in zip(row, other_row, strict=True):
+            alpha = new[..., 3:].astype(np.float32)
+            premultiplied = np.concatenate([new[..., :3] * (alpha / 255), alpha], axis=2)
+            small = cv2.resize(
+                premultiplied, (width, height), interpolation=cv2.INTER_AREA
+            )
+            colour = small[..., :3] / np.maximum(small[..., 3:] / 255, 1e-4)
+            colour += typical(cell) - typical(new)
+            made = np.concatenate([colour, small[..., 3:]], axis=2)
+            made = np.clip(np.rint(made), 0, 255).astype(np.uint8)
+            made[made[..., 3] == 0] = 0
+            fitted.append(made)
+        result.append(fitted)
+    return result
+
+
+def _with_rim(first: np.ndarray, version: np.ndarray, around: Around) -> np.ndarray:
+    """A version that looks like the first one wherever it touches a neighbour."""
+    for side in SIDES:
+        if side in around:
+            length = len(_turn(first, side))
+            fade = max(round(length * RIM_FADE), 4)
+            version = _fade_in(first, version, side, RIM, fade)
+    return version
 
 
 def _surrounded(cells: Cells, around: Around, piece: np.ndarray) -> np.ndarray:

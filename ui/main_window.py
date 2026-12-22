@@ -67,6 +67,7 @@ from core.steps import (
     piece_ids,
     apply_set,
     as_tile,
+    extra_background,
     fit_terrain,
     fit_tile,
     starting_steps,
@@ -128,6 +129,7 @@ class MainWindow(QMainWindow):
         self.project: Project | None = None
         self._work = Work()
         self._sources: dict[str, tuple[int, np.ndarray]] = {}  # pictures of one set
+        self._extra: tuple[str, ...] = ()  # pictures the open platform also uses
         self.session = ImageSession(self)
         self._unsaved = False
         self._save_timer = QTimer(self)
@@ -308,6 +310,7 @@ class MainWindow(QMainWindow):
             lambda: self.view_panel.set_stage(CUT)
         )
         self.tile_panel.test_requested.connect(self._open_tile_test)
+        self.tile_panel.pictures_wanted.connect(self._list_pictures)
         self.canvas.guides_moved.connect(self._guides_moved)
         self.canvas.guide_released.connect(self._guide_released)
         self.canvas.image_clicked.connect(panel.image_clicked)
@@ -401,8 +404,7 @@ class MainWindow(QMainWindow):
             self.level_window.hide()
         else:
             terrain = found[0].terrain
-            tile = terrain.tile if terrain else None
-            self.tile_panel.show_terrain(tile, self.project.game_resolution)
+            self.tile_panel.show_terrain(terrain, self.project.game_resolution)
             self.tile_window.hide()
             if terrain:
                 self.level_window.show_terrain(terrain)
@@ -515,6 +517,8 @@ class MainWindow(QMainWindow):
                 self.export_panel.set_output(
                     output_size(steps.resize, spec, (width, height)), cells
                 )
+        if self.session.spec.is_terrain and steps.tile.extra != self._extra:
+            self._relate_platforms()  # such as after an undo
         self._show_cells()
         self._undo_action.setEnabled(self.session.can_undo)
         self._redo_action.setEnabled(self.session.can_redo)
@@ -707,6 +711,10 @@ class MainWindow(QMainWindow):
     def _relate(self) -> None:
         """Tell the preview and the Save panel what goes with the open image."""
         name, record = self._image_name, self._record()
+        self._extra = ()
+        if self.project and name and record.asset_type == "terrain":
+            self._relate_platforms()
+            return
         if self.project is None or name is None or record.asset_type not in KINDS:
             self._sources.clear()
             self.export_panel.show_set("")
@@ -738,6 +746,30 @@ class MainWindow(QMainWindow):
         self._sources = {n: v for n, v in self._sources.items() if n in used.values()}
         self.session.set_related(Related(tuple(others), index, partner))
         self.export_panel.show_set(self._describe_set(members, record))
+
+    def _relate_platforms(self) -> None:
+        """Hand the preview the extra pictures that platform pieces are made from."""
+        self._extra = self.session.steps.tile.extra
+        extra = []
+        for name in self._extra:
+            try:
+                rgba = self._source(name)
+            except ImageLoadError:
+                extra.append((name, None))
+                continue
+            other = self._work.images.get(name)
+            own = other.steps.background if other and other.touched else None
+            main = self.session.steps.background
+            extra.append((name, (rgba, extra_background(rgba, own, main))))
+        self._sources = {n: v for n, v in self._sources.items() if n in self._extra}
+        self.export_panel.show_set("")
+        self.session.set_related(Related(extra=tuple(extra)))
+
+    def _list_pictures(self) -> None:
+        """Offer the project's other pictures as extra platform pieces."""
+        if self.project is not None:
+            names = [path.name for path in list_images(self.project.input_folder)]
+            self.tile_panel.list_pictures([n for n in names if n != self._image_name])
 
     def _describe_set(self, members: dict[str, list[str]], record: ImageRecord) -> str:
         have = ", ".join(members)
@@ -1266,6 +1298,10 @@ class MainWindow(QMainWindow):
         """The open image, what each was saved as, and which changed since."""
         records = self._work.images.items()
         exported = {n: r.exported_ids for n, r in records if r.exported_ids}
+        for _, record in records:  # a picture used for extra versions is done too
+            if record.exported_ids and record.asset_type == "terrain":
+                for name in record.steps.tile.extra:
+                    exported.setdefault(name, record.exported_ids)
         changed = frozenset(n for n, r in records if r.changed_since_saving())
         return self._image_name, exported, changed
 

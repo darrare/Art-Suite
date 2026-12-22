@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -11,7 +12,15 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from core.background import BackgroundSettings
 from core.resize import OutputSpec
 from core.sheet import Piece, contact_sheet
-from core.steps import History, Steps, apply_steps, cut_out, finish, share_layout
+from core.steps import (
+    History,
+    Shared,
+    Steps,
+    apply_steps,
+    cut_out,
+    finish,
+    share_layout,
+)
 
 PREVIEW_DELAY_MS = 50
 
@@ -22,11 +31,13 @@ class Related:
 
     ``others`` are the rest of a matched set in order, with the open image left out
     of position ``index``. ``partner`` is the fill that goes in a bar's frame.
+    ``extra`` are other pictures of the same platform by name, or None if missing.
     """
 
     others: tuple[tuple[np.ndarray, BackgroundSettings], ...] = ()
     index: int = 0
     partner: tuple[np.ndarray, Steps, OutputSpec] | None = None
+    extra: tuple[tuple[str, tuple[np.ndarray, BackgroundSettings] | None], ...] = ()
 
 
 class ImageSession(QObject):
@@ -150,7 +161,15 @@ class ImageSession(QObject):
         """What the current steps give, even if the preview isn't ready yet."""
         if self.source is None or self._result_number == self._latest:
             return self.pieces
-        return apply_steps(self.source, self.steps, self.spec)
+        shared = None
+        if self._related.extra:
+            shared = Shared(
+                extra=tuple(
+                    (name, found and cut_out(found[0], Steps(found[1])))
+                    for name, found in self._related.extra
+                )
+            )
+        return apply_steps(self.source, self.steps, self.spec, shared)
 
     def shut_down(self) -> None:
         """Wait for background work to end before the app closes."""
@@ -197,9 +216,11 @@ class ImageSession(QObject):
                 cut = cut_out(source, steps)
             shared = None
             if related.others and not steps.sheet.enabled:
-                cuts = self._cut_others(related, steps)
+                cuts = self._cut_others(related.others)
                 cuts.insert(related.index, cut)
                 shared = share_layout(cuts, related.index, steps, spec)
+            if related.extra:
+                shared = Shared(extra=self._cut_extra(related))
             pieces = finish(cut, steps, spec, shared)
             partner = self._finish_partner(related)
             if steps.sheet.enabled:
@@ -211,9 +232,19 @@ class ImageSession(QObject):
             problem = f"{type(error).__name__}: {error}"
         self._finished.emit(number, (key, cut), result, problem)
 
-    def _cut_others(self, related: Related, steps: Steps) -> list[np.ndarray]:
+    def _cut_extra(self, related: Related) -> tuple[tuple[str, np.ndarray | None], ...]:
+        found = [picture for _, picture in related.extra if picture is not None]
+        cuts = iter(self._cut_others(found))
+        return tuple(
+            (name, None if picture is None else next(cuts))
+            for name, picture in related.extra
+        )
+
+    def _cut_others(
+        self, others: Sequence[tuple[np.ndarray, BackgroundSettings]]
+    ) -> list[np.ndarray]:
         kept = []
-        for source, background in related.others:
+        for source, background in others:
             made = next(
                 (
                     old[2]

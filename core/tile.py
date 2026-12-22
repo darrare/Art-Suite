@@ -37,12 +37,17 @@ class TileSettings:
         join: 0-100, how much of the picture is used to blend the joins. 0 is off.
         region: the part of the picture to use, as left, top, right and bottom
             distances from its edges in shares of its size, or None for all of it.
+        versions: for platform pieces, how many versions of each piece to make.
+        extra: for platform pieces, file names of other pictures of the same
+            platform, for versions with new details.
     """
 
     enabled: bool = True
     repeats: str = BOTH
     join: int = 50
     region: Region | None = None
+    versions: int = 3
+    extra: tuple[str, ...] = ()
 
 
 def find_sky(rgba: np.ndarray) -> str | None:
@@ -314,9 +319,13 @@ def quiet_path(
 
 
 def cheapest_path(gap: np.ndarray) -> np.ndarray:
-    total = gap.astype(np.float64)
+    """The column at each row that adds up to the least, moving one at a time."""
+    # An endless cost on either side saves looking out for the edges.
+    padded = np.full((gap.shape[0], gap.shape[1] + 2), np.inf)
+    padded[:, 1:-1] = gap
+    total = padded[:, 1:-1]
     for row in range(1, len(total)):
-        above = np.pad(total[row - 1], 1, constant_values=np.inf)
+        above = padded[row - 1]
         total[row] += np.minimum(np.minimum(above[:-2], above[1:-1]), above[2:])
     place = int(total[-1].argmin())
     path = [place]

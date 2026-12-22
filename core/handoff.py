@@ -29,7 +29,7 @@ from core.export import (
     save_manifest,
 )
 from core.frame import BOTH, TALL, TILE, TILE_FIT, WIDE, smallest_size
-from core.project import ASSET_TYPES, Project, ProjectError
+from core.project import ASSET_TYPES, TERRAIN_SHEET, Project, ProjectError
 from core.terrain import LAYOUT, ground_shape
 
 GAME_FOLDER = "artsuite"  # the package's folder inside a Godot project
@@ -231,7 +231,12 @@ def tileset_text(asset_id: str, entry: dict[str, Any]) -> str:
     insets = (surface["left"], surface["top"], surface["right"], surface["bottom"])
     name = json.dumps(entry.get("description") or asset_id, ensure_ascii=False)
     pieces = []
-    for around, (column, row) in LAYOUT.items():
+    places = [
+        (around, column, row + version * TERRAIN_SHEET[1])
+        for version in range(terrain.get("versions", 1))
+        for around, (column, row) in LAYOUT.items()
+    ]
+    for around, column, row in places:
         at = f"{column}:{row}/0"
         points = ", ".join(
             f"{x - size[0] / 2:g}, {y - size[1] / 2:g}"
@@ -465,16 +470,17 @@ add_child(ground)
 def _terrains(entries: Entries, pixel: bool) -> list[str]:
     _, entry = _example(entries)
     extra = _filter_line("ground", entry, pixel)
-    rows = ["| ID | What it shows | Size of one tile |", "|---|---|---|"]
+    rows = ["| ID | What it shows | Size of one tile | Versions |", "|---|---|---|---|"]
     rows += [
         f"| `{i}` | {_cell(e)} | {e['terrain']['tile_width']}x"
-        f"{e['terrain']['tile_height']} |"
+        f"{e['terrain']['tile_height']} | {e['terrain'].get('versions', 1)} |"
         for i, e in entries.items()
     ]
     return [
         "## Platforms",
         "Ground for side-view levels, in **any shape**: floors, ledges, walls, pillars "
-        "and single blocks. Each picture holds 47 pieces, and the ready-made `TileSet` "
+        "and single blocks. Each picture holds 47 kinds of piece, and the ready-made "
+        "`TileSet` "
         "next to it knows which piece goes where and which part is solid. Never pick "
         "pieces by hand; say which cells are ground and let Godot's terrain matching "
         "choose:",
@@ -492,6 +498,7 @@ ground.set_cells_terrain_connect(cells, 0, 0)
         "also corrects the pieces around the hole. The owner can paint levels too: "
         "select the `TileMapLayer`, open the **TileMap** panel, choose **Terrains**, "
         "pick the terrain and draw.",
+        *_versions_text(entries),
         "The solid part is on physics layer 1. It starts a little below the tips of "
         "the grass, so characters stand in it and not on top of it. The drawn edge "
         "sits inside its tile for the same reason. To change physics or add things "
@@ -501,6 +508,18 @@ ground.set_cells_terrain_connect(cells, 0, 0)
         "\n".join(rows)
         + f"\n\nEach one is `{GAME_PATH}/assets/<ID>.png`, with its tile set in "
         f"`{GAME_PATH}/assets/<ID>.tres`.",
+    ]
+
+
+def _versions_text(entries: Entries) -> list[str]:
+    """What to know about pieces that come in several versions, if any do."""
+    if all(e["terrain"].get("versions", 1) == 1 for e in entries.values()):
+        return []
+    return [
+        "Where the table lists several versions, every piece exists that many times "
+        "with different details, and Godot picks one at random, so large areas don't "
+        "look uniform. All versions fit together. For a level built by code that must "
+        "look the same every time, call `seed()` with a fixed number first."
     ]
 
 

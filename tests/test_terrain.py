@@ -13,12 +13,19 @@ from core.handoff import package_files, update_package
 from core.project import PRESETS, Project, ProjectError, create_project
 from core.resize import OutputSpec, ResizeSettings
 from core.steps import (
+    ImageRecord,
+    Shared,
     Steps,
+    Work,
     apply_steps,
     fit_terrain,
+    load_work,
     output_spec,
     piece_ids,
+    save_work,
+    steps_for_another,
     terrain_details,
+    usual_from,
 )
 from core.terrain import (
     CORNERS,
@@ -32,6 +39,7 @@ from core.terrain import (
     sample_ground,
     simplify,
 )
+from core.tile import TileSettings
 
 SPEC = OutputSpec((32, 32), is_terrain=True)
 ON = ResizeSettings(True)
@@ -181,6 +189,68 @@ def test_is_repeatable(terrain: Terrain) -> None:
     assert np.array_equal(again.pixels, terrain.pixels)
 
 
+@pytest.fixture(scope="module")
+def varied() -> Terrain:
+    other = drawing(noise=30)
+    made = finish_terrain(
+        drawing(), 50, ON, SPEC, 4, (("b.png", other), ("gone.png", None))
+    )
+    assert made is not None
+    return made
+
+
+def test_versions_have_the_same_edges_and_other_insides(
+    varied: Terrain, terrain: Terrain
+) -> None:
+    assert varied.versions == 4
+    assert varied.unused == ("gone.png",)
+    assert varied.pixels.shape == (4 * 6 * 32, 8 * 32, 4)
+    sets = varied.pixels.reshape(4, 6 * 32, 8 * 32, 4).astype(int)
+    assert np.array_equal(sets[0], terrain.pixels)
+    column, row = LAYOUT[frozenset({*SIDES, *CORNERS})]
+    first, *others = sets[:, row * 32 : row * 32 + 32, column * 32 : column * 32 + 32]
+    for other in others:
+        gap = np.abs(other - first).max(axis=2)
+        assert max(gap[0].max(), gap[-1].max(), gap[:, 0].max(), gap[:, -1].max()) <= 6
+        assert gap[10:22, 10:22].mean() > 2
+
+
+def test_versions_fit_together_in_any_order(varied: Terrain) -> None:
+    ground = np.random.default_rng(4).random((14, 14)) < 0.6
+    level = build_level(varied, ground)[..., 3].astype(int)
+    for row, column in np.argwhere(ground):
+        y, x = row * 32, column * 32
+        if column + 1 < 14 and ground[row, column + 1]:
+            edge = level[y : y + 32, x + 31 : x + 33]
+            assert np.abs(edge[:, 0] - edge[:, 1]).max() <= 60
+        if row + 1 < 14 and ground[row + 1, column]:
+            edge = level[y + 31 : y + 33, x : x + 32]
+            assert np.abs(edge[0] - edge[1]).max() <= 60
+
+
+def test_every_extra_picture_gives_a_version() -> None:
+    extra = (("b", drawing(20)), ("c", drawing(25)))
+    made = finish_terrain(drawing(), 50, ON, SPEC, 1, extra)
+    assert made is not None and made.versions == 3
+
+
+def test_extra_pictures_are_remembered_but_not_passed_on(tmp_path: Path) -> None:
+    project = create_project(tmp_path, "Test", PRESETS[-1])
+    steps = Steps(tile=TileSettings(versions=5, extra=("b.png",)))
+    save_work(project, Work({"a.png": ImageRecord(steps, "terrain", "a")}))
+    assert load_work(project).images["a.png"].steps == steps
+    assert usual_from(steps).tile == TileSettings(versions=5)
+    assert steps_for_another(steps, ()).tile.extra == ()
+
+
+def test_unusable_extra_picture_stops_saving() -> None:
+    steps = Steps(resize=ON)
+    shared = Shared(extra=(("bad.png", np.zeros((50, 50, 4), np.uint8)),))
+    (piece,) = apply_steps(drawing(), steps, SPEC, shared)
+    with pytest.raises(ProjectError, match="bad.png"):
+        terrain_details(piece)
+
+
 def test_ground_shape() -> None:
     full = frozenset({*SIDES, *CORNERS})
     insets = (3, 5, 4, 1)
@@ -206,12 +276,13 @@ def test_export_and_tile_set(tmp_path: Path) -> None:
     files = package_files(project)
     assert "assets/terrain_grass.tres" in files
     entry = load_manifest(project)["assets"]["terrain_grass"]
-    assert (entry["width"], entry["height"]) == (512, 384)
+    assert (entry["width"], entry["height"]) == (512, 3 * 384)
+    assert entry["terrain"]["versions"] == 3
     assert entry["terrain"]["tile_width"] == entry["terrain"]["tile_height"] == 64
     text = files["assets/terrain_grass.tres"].read_text(encoding="utf-8")
-    assert len(re.findall(r"^\d:\d/0 = 0$", text, re.M)) == 47
-    assert text.count("physics_layer_0/polygon_0/points") == 47
-    assert text.count("terrains_peering_bit/top_side = 0") == sum(
+    assert len(re.findall(r"^\d:\d+/0 = 0$", text, re.M)) == 3 * 47
+    assert text.count("physics_layer_0/polygon_0/points") == 3 * 47
+    assert text.count("terrains_peering_bit/top_side = 0") == 3 * sum(
         "top" in around for around in LAYOUT
     )
     guide = (project.output_folder / "ASSETS.md").read_text(encoding="utf-8")

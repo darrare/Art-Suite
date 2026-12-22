@@ -4,22 +4,29 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFormLayout,
     QFrame,
     QLabel,
+    QMenu,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
+    QSpinBox,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from core.frame import BOTH, TALL, WIDE
 from core.project import Size
+from core.prompts import another_version_text
 from core.resize import OutputSpec
+from core.terrain import MAX_VERSIONS, Terrain
 from core.tile import Region, TileSettings
 from ui.background_panel import LabelledSlider
 
@@ -34,6 +41,7 @@ NOT_FOUND = (
     "only background between them. If it looks right, check in the Background tab that "
     "the background is completely gone."
 )
+MAX_EXTRA = 3
 MANY = 10  # copies across the screen from which a pattern is easy to notice
 
 
@@ -45,6 +53,7 @@ class TilePanel(QScrollArea):
     make_terrain_requested = Signal()
     region_requested = Signal()  # the user is about to choose a part
     test_requested = Signal()
+    pictures_wanted = Signal()  # call ``list_pictures`` before returning
     drag_ended = Signal()
     reset_requested = Signal()
 
@@ -127,6 +136,49 @@ class TilePanel(QScrollArea):
         self.part_box.toggled.connect(self._part_edited)
         options.addWidget(self.part_box)
 
+        self._more = QWidget()
+        more = QFormLayout(self._more)
+        more.setContentsMargins(0, 0, 0, 0)
+        self.versions = QSpinBox()
+        self.versions.setRange(1, MAX_VERSIONS)
+        self.versions.setToolTip(
+            "Makes several versions of every piece, with the stones and plants in other "
+            "places. The game picks one at random, so large areas don't look like a "
+            "grid. 3 suits most ground. More make a larger file."
+        )
+        self.versions.valueChanged.connect(lambda n: self._change("versions", versions=n))
+        more.addRow("Versions of each piece", self.versions)
+        self.extra_button = QToolButton()
+        self.extra_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.extra_button.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
+        self.extra_button.setToolTip(
+            "Optional. Uses the pieces of another picture of the same platform as extra "
+            "versions, for details that this one doesn't have. It should be the same "
+            "picture with small changes, or the pieces won't look like one place."
+        )
+        self._extra_menu = QMenu(self.extra_button)
+        self._extra_menu.setToolTipsVisible(True)
+        self._extra_menu.aboutToShow.connect(self.pictures_wanted)
+        self.extra_button.setMenu(self._extra_menu)
+        more.addRow("Also use", self.extra_button)
+        self.copy_button = QPushButton("Copy prompt for another picture")
+        self.copy_button.setToolTip(
+            "Copies a request for a slightly different picture. In Gemini, attach this "
+            "picture and paste it. Then put the result in the project's input folder "
+            "and choose it above."
+        )
+        self.copy_button.clicked.connect(self._copy_prompt)
+        self._copied_timer = QTimer(self)
+        self._copied_timer.setSingleShot(True)
+        self._copied_timer.setInterval(1500)
+        self._copied_timer.timeout.connect(
+            lambda: self.copy_button.setText("Copy prompt for another picture")
+        )
+        more.addRow(self.copy_button)
+        options.addWidget(self._more)
+
         self._facts = QLabel()
         self._facts.setWordWrap(True)
         options.addWidget(self._facts)
@@ -161,6 +213,9 @@ class TilePanel(QScrollArea):
         self._options.setEnabled(settings.enabled or spec.is_terrain)
         self._form.setRowVisible(self.repeats, spec.is_tile)
         self.part_box.setVisible(spec.is_tile)
+        self._more.setVisible(spec.is_terrain)
+        self.versions.setValue(max(settings.versions, 1 + len(settings.extra)))
+        self.extra_button.setText(", ".join(settings.extra) or "No other picture")
         self.test_button.setText(
             "Try it in a level" if spec.is_terrain else "See it repeated"
         )
@@ -175,15 +230,50 @@ class TilePanel(QScrollArea):
         self.part_box.setEnabled(not is_sheet)  # the sheet's cells are the parts
         self._showing = False
 
-    def show_terrain(self, tile: Size | None, screen: Size) -> None:
+    def list_pictures(self, names: list[str]) -> None:
+        """Offer these pictures as extra ones, with the ones in use ticked."""
+        self._extra_menu.clear()
+        chosen = self._settings.extra
+        for name in [*names, *(n for n in chosen if n not in names)]:
+            action = self._extra_menu.addAction(name.replace("&", "&&"))
+            action.setCheckable(True)
+            action.setChecked(name in chosen)
+            action.setEnabled(name in chosen or len(chosen) < MAX_EXTRA)
+            action.toggled.connect(lambda on, n=name: self._extra_edited(n, on))
+        if self._extra_menu.isEmpty():
+            self._extra_menu.addAction("There are no other pictures").setEnabled(False)
+
+    def _extra_edited(self, name: str, on: bool) -> None:
+        kept = tuple(n for n in self._settings.extra if n != name)
+        extra = (*kept, name) if on else kept
+        # Keep the versions made from the first picture, and add the new ones.
+        change = len(extra) - len(self._settings.extra)
+        versions = min(max(self.versions.value() + change, 1), MAX_VERSIONS)
+        self._change(extra=extra, versions=versions)
+
+    def _copy_prompt(self) -> None:
+        QApplication.clipboard().setText(another_version_text())
+        self.copy_button.setText("Copied")
+        self._copied_timer.start()
+
+    def show_terrain(self, terrain: Terrain | None, screen: Size) -> None:
         """Say what was made of a picture of platform pieces, or that it failed."""
-        self.test_button.setEnabled(tile is not None)
-        if tile is None:
+        self.test_button.setEnabled(terrain is not None)
+        if terrain is None:
             self._facts.setText(NOT_FOUND)
             return
+        tile = terrain.tile
+        problem = ""
+        if terrain.unused:
+            problem = (
+                f"Can't find nine pieces in {', '.join(terrain.unused)}, so it isn't "
+                "used. Open it to check that its background is gone, or untick it.\n\n"
+            )
+        times = f", in {terrain.versions} versions" if terrain.versions > 1 else ""
         across, down = (max(round(a / b), 1) for a, b in zip(screen, tile, strict=True))
         self._facts.setText(
-            f"Found all nine pieces, and made the 47 that a level needs. Each is "
+            f"{problem}Found all nine pieces, and made the 47 that a level needs"
+            f"{times}. Each is "
             f"{tile[0]} x {tile[1]} pixels, so the game's screen is about {across} "
             f"tiles wide and {down} high. Change the size in the Resize tab.\n\nThe "
             "finished picture looks jumbled, because it holds every piece side by side. "
