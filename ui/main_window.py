@@ -106,6 +106,7 @@ from ui.prompt_panel import PromptPanel
 from ui.resize_panel import ResizePanel
 from ui.session import ImageSession, Related
 from ui.sheet_panel import SheetPanel
+from ui.side_strip import SideStrip
 from ui.stretch_window import StretchWindow
 from ui.tile_panel import TilePanel
 from ui.tile_window import TileWindow
@@ -201,9 +202,16 @@ class MainWindow(QMainWindow):
 
         self.prompt_panel = PromptPanel()
         self.prompt_panel.changed.connect(self._save_soon)
-        self.add_panel(
+        prompt_dock = self.add_panel(
             "Gemini prompt", self.prompt_panel, Qt.DockWidgetArea.LeftDockWidgetArea
         )
+        fold = prompt_dock.toggleViewAction()
+        fold.setShortcut(QKeySequence("Ctrl+G"))
+        fold.setToolTip(
+            "Show the Gemini prompt, or fold it away to make more room (Ctrl+G)."
+        )
+        self.side_strip = SideStrip(prompt_dock)
+        self.addToolBar(Qt.ToolBarArea.LeftToolBarArea, self.side_strip)
 
         self.image_strip = ImageStrip()
         self.image_strip.image_chosen.connect(self._image_chosen)
@@ -331,6 +339,7 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(geometry)
         if state is not None and self.restoreState(state, LAYOUT_VERSION):
             self._show_tabs(None)
+            self.side_strip.show()
             if not self.background_dock.isHidden():
                 self.background_dock.raise_()
 

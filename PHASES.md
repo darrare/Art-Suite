@@ -282,6 +282,7 @@ Not included: slopes, and one kind of ground blending into another.
 - Pictures of nine platform pieces are recognised, unless the user already picked a type
 - Ctrl+V adds a copied picture to the project, after asking for a name
 - The window and its panels stay where they were left. Panels > "Put everything back in place" undoes that
+- The Gemini prompt folds into a strip at the left edge (Ctrl+G)
 - The project images scroll to the open one, and the prompt wording is folded away
 
 ## Ideas for later
