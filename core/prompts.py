@@ -27,6 +27,7 @@ class PromptType(Enum):
 
     ICON = "icon"
     TILE = "tile"
+    TERRAIN = "terrain"
     FRAME = "frame"
     BUTTON = "button"
     BAR = "bar"
@@ -119,6 +120,18 @@ def suggest_type_text(project: Project, prompt_type: PromptType) -> str:
             "A flat surface texture that fills the whole image from edge to edge. "
             "Lighting and detail are even all over, with no border, no darkened "
             "corners and no single feature that stands out, so it can repeat."
+        ),
+        PromptType.TERRAIN: (
+            "Exactly nine separate pieces of the same platform for a side-view game, "
+            "in an even arrangement of 3 columns and 3 rows, with wide empty gaps so "
+            "that nothing touches. Every piece is the same size and square. The top "
+            "row is the left corner, the middle and the right corner of the walkable "
+            "surface. The middle row is the left side, the solid inside and the right "
+            "side. The bottom row is the left corner, the middle and the right corner "
+            "of the underside. Edges where pieces would meet are cut straight and "
+            "filled to the very edge, so that the nine pieces would fit together "
+            "like a puzzle. The surface is at the same height in all of the top row. "
+            "Lighting is even all over. No other pieces, labels or lines."
         ),
         PromptType.FRAME: (
             "An empty rectangular frame for a game menu, perfectly straight and "

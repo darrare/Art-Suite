@@ -36,7 +36,7 @@ from core.handoff import (
     zip_name,
 )
 from core.image_io import ImageLoadError, load_thumbnail
-from core.project import Project, ProjectError, is_usual_size, save_project
+from core.project import Project, ProjectError, TERRAIN_SHEET, is_usual_size, save_project
 from ui.canvas import array_to_pixmap
 
 THUMBNAIL = 96
@@ -62,6 +62,12 @@ def describe_problem(project: Project, item: OutputItem) -> str:
         )
     usual = project.asset_sizes.get(item.asset_type or "")
     if usual and not is_usual_size(item.asset_type, item.size, usual):
+        if item.asset_type == "terrain":
+            tile = tuple(a // b for a, b in zip(item.size, TERRAIN_SHEET, strict=True))
+            return (
+                f"One tile is {tile[0]} x {tile[1]}, but this project's platform "
+                f"pieces are usually {usual[0]} x {usual[1]}"
+            )
         return (
             f"{item.size[0]} x {item.size[1]}, but this project's "
             f"{item.asset_type}s are usually {usual[0]} x {usual[1]}"

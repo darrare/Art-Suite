@@ -29,6 +29,11 @@ REPEAT_LABELS = (
     ("Stacked only", TALL),
 )
 FIRST_REGION: Region = (0.15, 0.15, 0.15, 0.15)
+NOT_FOUND = (
+    "Can't find the pieces. The picture needs three rows of three separate pieces, with "
+    "only background between them. If it looks right, check in the Background tab that "
+    "the background is completely gone."
+)
 MANY = 10  # copies across the screen from which a pattern is easy to notice
 
 
@@ -37,6 +42,7 @@ class TilePanel(QScrollArea):
 
     settings_changed = Signal(object, str)  # new settings, key for merging undo
     make_tile_requested = Signal()
+    make_terrain_requested = Signal()
     region_requested = Signal()  # the user is about to choose a part
     test_requested = Signal()
     drag_ended = Signal()
@@ -45,6 +51,7 @@ class TilePanel(QScrollArea):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._settings = TileSettings()
+        self._terrain = False
         self._showing = False  # True while displaying values, not editing them
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -63,6 +70,13 @@ class TilePanel(QScrollArea):
         self.make_tile.setToolTip("Changes the asset's type to Tile.")
         self.make_tile.clicked.connect(self.make_tile_requested)
         other.addWidget(self.make_tile)
+        self.make_terrain = QPushButton("This image shows platform pieces")
+        self.make_terrain.setToolTip(
+            "For a picture of nine separate pieces: the corners, edges and inside of a "
+            "platform. They become a set that builds a platform of any shape."
+        )
+        self.make_terrain.clicked.connect(self.make_terrain_requested)
+        other.addWidget(self.make_terrain)
         layout.addWidget(self._not_tile)
 
         self._tools = QWidget()
@@ -80,7 +94,7 @@ class TilePanel(QScrollArea):
         tools.addWidget(self._options)
         options = QVBoxLayout(self._options)
         options.setContentsMargins(0, 0, 0, 0)
-        form = QFormLayout()
+        self._form = form = QFormLayout()
         self.repeats = QComboBox()
         for label, value in REPEAT_LABELS:
             self.repeats.addItem(label, value)
@@ -117,9 +131,6 @@ class TilePanel(QScrollArea):
         self._facts.setWordWrap(True)
         options.addWidget(self._facts)
         self.test_button = QPushButton("See it repeated")
-        self.test_button.setToolTip(
-            "Opens a window filled with copies, at the size they have in the game."
-        )
         self.test_button.clicked.connect(self.test_requested)
         options.addWidget(self.test_button)
 
@@ -142,15 +153,42 @@ class TilePanel(QScrollArea):
         """Display settings, such as after an undo."""
         self._settings = settings
         self._showing = True
-        self._not_tile.setVisible(not spec.is_tile)
-        self._tools.setVisible(spec.is_tile)
+        self._terrain = spec.is_terrain
+        self._not_tile.setVisible(not (spec.is_tile or spec.is_terrain))
+        self._tools.setVisible(spec.is_tile or spec.is_terrain)
+        self.enabled_box.setVisible(spec.is_tile)
         self.enabled_box.setChecked(settings.enabled)
-        self._options.setEnabled(settings.enabled)
+        self._options.setEnabled(settings.enabled or spec.is_terrain)
+        self._form.setRowVisible(self.repeats, spec.is_tile)
+        self.part_box.setVisible(spec.is_tile)
+        self.test_button.setText(
+            "Try it in a level" if spec.is_terrain else "See it repeated"
+        )
+        self.test_button.setToolTip(
+            "Opens a small level that you can change by drawing in it."
+            if spec.is_terrain
+            else "Opens a window filled with copies, at the size they have in the game."
+        )
         self.repeats.setCurrentIndex(self.repeats.findData(settings.repeats))
         self.join.set_value(settings.join)
         self.part_box.setChecked(settings.region is not None)
         self.part_box.setEnabled(not is_sheet)  # the sheet's cells are the parts
         self._showing = False
+
+    def show_terrain(self, tile: Size | None, screen: Size) -> None:
+        """Say what was made of a picture of platform pieces, or that it failed."""
+        self.test_button.setEnabled(tile is not None)
+        if tile is None:
+            self._facts.setText(NOT_FOUND)
+            return
+        across, down = (max(round(a / b), 1) for a, b in zip(screen, tile, strict=True))
+        self._facts.setText(
+            f"Found all nine pieces, and made the 47 that a level needs. Each is "
+            f"{tile[0]} x {tile[1]} pixels, so the game's screen is about {across} "
+            f"tiles wide and {down} high. Change the size in the Resize tab.\n\nThe "
+            "finished picture looks jumbled, because it holds every piece side by side. "
+            "To see them put together, try them in a level."
+        )
 
     def show_result(self, size: Size | None, screen: Size) -> None:
         """Say how often a finished tile repeats across the game's screen."""

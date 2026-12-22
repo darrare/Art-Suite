@@ -12,6 +12,7 @@ from core.resize import (
     Fit,
     OutputSpec,
     ResizeSettings,
+    Size,
     content_box,
     finish_asset,
     output_size,
@@ -88,11 +89,26 @@ def finish_tile(
         size = (size[0], max(round(height * size[0] / width), 1))
     elif tile.repeats == TALL:
         size = (max(round(width * size[1] / height), 1), size[1])
-    # Resizing and sharpening look at neighbouring pixels. Surrounded by copies of
-    # itself, the tile's edges get the neighbours they will have in the game.
     across = 1 if tile.repeats == TALL else 3
     down = 1 if tile.repeats == WIDE else 3
-    field = np.tile(seamless, (down, across, 1))
+    return finish_middle(
+        np.tile(seamless, (down, across, 1)), (across, down), size, resize, spec
+    )
+
+
+def finish_middle(
+    field: np.ndarray,
+    copies: tuple[int, int],
+    size: Size,
+    resize: ResizeSettings,
+    spec: OutputSpec,
+) -> np.ndarray:
+    """Finish the middle one of a field of tiles, ``copies`` wide and high.
+
+    Resizing and sharpening look at neighbouring pixels. This way a tile's edges get
+    the neighbours they will have in the game.
+    """
+    across, down = copies
     whole = (size[0] * across, size[1] * down)
     fit = Fit((0, 0, field.shape[1], field.shape[0]), whole)
     settings = replace(resize, size=whole, trim=False, margin=0, block=0.0)
@@ -204,66 +220,100 @@ def _best_period(solid: np.ndarray, overlap: int, shape: float | None) -> int:
 def _join_sides(part: np.ndarray, period: int, overlap: int, wraps: bool) -> np.ndarray:
     """Blend what follows after ``period`` columns into the first ones.
 
-    Broad colours change gradually over the whole overlap. Details change along a
-    path where both sides look alike, so nothing is cut in half or doubled. If
-    ``wraps``, the picture already repeats downwards, and so will the path.
+    If ``wraps``, the picture already repeats downwards, and so will the join.
     """
-    alpha = part[..., 3:].astype(np.float32) / 255
-    colour = part[..., :3].astype(np.float32)
-    border = cv2.BORDER_REFLECT_101
     pad = min(overlap, len(part)) if wraps else 0
+    whole = np.concatenate([part[-pad:], part, part[:pad]]) if pad else part
+    layers = split_layers(whole, overlap)
     if pad:
-        alpha = np.concatenate([alpha[-pad:], alpha, alpha[:pad]])
-        colour = np.concatenate([colour[-pad:], colour, colour[:pad]])
-    spread = max(overlap / 8, 1.0)
+        layers = layers.crop(slice(pad, -pad), slice(None))
+    leaving = layers.crop(slice(None), slice(period, period + overlap))
+    arriving = layers.crop(slice(None), slice(0, overlap))
+    result = part[:, :period].copy()
+    result[:, :overlap] = blend(leaving, arriving, quiet_path(leaving, arriving, wraps))
+    return result
+
+
+@dataclass(frozen=True, eq=False)
+class Layers:
+    """A picture taken apart into its cover, its colours and its broad colours."""
+
+    alpha: np.ndarray
+    colour: np.ndarray
+    broad: np.ndarray
+
+    def crop(self, rows: slice, columns: slice) -> Layers:
+        """The same part of every layer."""
+        return Layers(
+            self.alpha[rows, columns],
+            self.colour[rows, columns],
+            self.broad[rows, columns],
+        )
+
+
+def split_layers(rgba: np.ndarray, overlap: int) -> Layers:
+    """Prepare a picture for blending over ``overlap`` pixels."""
+    alpha = rgba[..., 3:].astype(np.float32) / 255
+    colour = rgba[..., :3].astype(np.float32)
+    spread, border = max(overlap / 8, 1.0), cv2.BORDER_REFLECT_101
     cover = cv2.GaussianBlur(alpha, (0, 0), spread, borderType=border)[..., None]
     broad = cv2.GaussianBlur(colour * alpha, (0, 0), spread, borderType=border)
-    broad /= np.maximum(cover, 1e-4)
-    if pad:
-        alpha, colour, broad = (x[pad:-pad] for x in (alpha, colour, broad))
-    detail = colour - broad
+    return Layers(alpha, colour, broad / np.maximum(cover, 1e-4))
 
-    start, after = slice(0, overlap), slice(period, period + overlap)
-    solid = colour * alpha
-    gap = ((solid[:, start] - solid[:, after]) ** 2).sum(axis=2)
-    gap += ((alpha[:, start] - alpha[:, after])[..., 0] * 255) ** 2
-    path = _quiet_path(gap, wraps)
-    places = np.arange(overlap)
+
+def blend(leaving: Layers, arriving: Layers, path: np.ndarray) -> np.ndarray:
+    """Go from one picture to another of the same size, from left to right.
+
+    Broad colours change gradually over the whole width. Details change along the
+    path, so nothing is doubled.
+    """
+    width = leaving.alpha.shape[1]
+    places = np.arange(width)
     cut = np.clip((places - path[:, None]) / FEATHER + 0.5, 0, 1)[..., None]
-    share = (places + 0.5) / overlap
+    share = (places + 0.5) / width
     fade = (share * share * (3 - 2 * share))[None, :, None].astype(np.float32)
-
-    result = part[:, :period].copy()
     # A side that is see-through here has no colour to offer.
-    here = np.where(alpha[:, start] > 0, 1, 1e-3) * fade
-    there = np.where(alpha[:, after] > 0, 1, 1e-3) * (1 - fade)
-    mixed = (broad[:, start] * here + broad[:, after] * there) / (here + there)
-    mixed += detail[:, start] * cut + detail[:, after] * (1 - cut)
-    cover = alpha[:, start] * cut + alpha[:, after] * (1 - cut)
-    result[:, start, :3] = np.clip(np.rint(mixed), 0, 255)
-    result[:, start, 3] = np.rint(cover[..., 0] * 255)
+    new = np.where(arriving.alpha > 0, 1, 1e-3) * fade
+    old = np.where(leaving.alpha > 0, 1, 1e-3) * (1 - fade)
+    mixed = (arriving.broad * new + leaving.broad * old) / (new + old)
+    mixed += (arriving.colour - arriving.broad) * cut
+    mixed += (leaving.colour - leaving.broad) * (1 - cut)
+    cover = arriving.alpha * cut + leaving.alpha * (1 - cut)
+    result = np.zeros((*mixed.shape[:2], 4), np.uint8)
+    result[..., :3] = np.clip(np.rint(mixed), 0, 255)
+    result[..., 3] = np.rint(cover[..., 0] * 255)
     result[result[..., 3] == 0] = 0
     return result
 
 
-def _quiet_path(gap: np.ndarray, wraps: bool) -> np.ndarray:
-    """The column at each row where the two sides differ least, moving gradually."""
+def quiet_path(
+    leaving: Layers,
+    arriving: Layers,
+    wraps: bool = False,
+    first: int | None = None,
+    last: int | None = None,
+) -> np.ndarray:
+    """The column at each row where two pictures differ least, moving gradually.
+
+    ``wraps`` makes it end where it starts. ``first`` and ``last`` say where it has
+    to start and end, to meet the path of a neighbour.
+    """
+    gap = leaving.colour * leaving.alpha - arriving.colour * arriving.alpha
+    gap = (gap**2).sum(axis=2) + ((leaving.alpha - arriving.alpha)[..., 0] * 255) ** 2
     gap = cv2.GaussianBlur(gap, (0, 0), 1.5) + 1
     rim = min(int(FEATHER) + 1, gap.shape[1] // 3)
-    gap[:, :rim] = gap[:, -rim:] = 1e9  # the picture's own columns must meet there
-    if not wraps:
-        return _cheapest_path(gap)
-    # Going round three times settles on where a path that closes should start.
-    settled = _cheapest_path(np.tile(gap, (3, 1)))
-    at = int(settled[len(gap)])
-    tied = gap.copy()
-    tied[0] = 1e9
-    tied[0, at] = 1
-    closed = np.concatenate([tied, tied[:1]])
-    return _cheapest_path(closed)[:-1]
+    gap[:, :rim] = gap[:, -rim:] = 1e9  # each picture must be itself at its own end
+    if wraps:
+        # Going round three times settles on where a path that closes should start.
+        first = last = int(cheapest_path(np.tile(gap, (3, 1)))[len(gap)])
+    for row, place in ((0, first), (-1, last)):
+        if place is not None:
+            gap[row] = 1e9
+            gap[row, place] = 1
+    return cheapest_path(gap)
 
 
-def _cheapest_path(gap: np.ndarray) -> np.ndarray:
+def cheapest_path(gap: np.ndarray) -> np.ndarray:
     total = gap.astype(np.float64)
     for row in range(1, len(total)):
         above = np.pad(total[row - 1], 1, constant_values=np.inf)

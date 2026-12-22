@@ -28,6 +28,13 @@ Manifest layout, version 1 (``output/ui_manifest.json``)::
             "seamless": true,
             "repeats": "both"              # or "wide" (side by side) or "tall"
           },
+          "terrain": {                     # platform pieces only
+            "tile_width": 64,              # of one piece. The picture holds 47 of
+            "tile_height": 64,             # them, in 8 columns and 6 rows
+            "surface": {"left", "top", "right", "bottom"}   # how far from each open
+                                           # side of a piece the solid ground starts
+          },
+          "tileset": "assets/terrain_grass.tres",   # platform pieces only
           "set": "ui_button_play",         # buttons and bars: the element, and
           "part": "hover",                 # which of its pictures this is
           "fill_area": {"left", "top", "right", "bottom"}   # frames of bars only:
@@ -61,6 +68,7 @@ MAX_ID_LENGTH = 64
 ASSET_PREFIXES: dict[str, str] = {
     "icon": "icon_",
     "tile": "tile_",
+    "terrain": "terrain_",
     "frame": "ui_frame_",
     "button": "ui_button_",
     "bar": "ui_bar_",

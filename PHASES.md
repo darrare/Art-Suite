@@ -16,7 +16,8 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 | 8. Handoff package | Built, needs a try with a fresh Claude |
 | 8b. Buttons and bars | Built, needs a try with real bar art |
 | 8c. Pixel art checkbox | Built, needs a try with real Gemini pixel art |
-| 9. Seamless tiles | Built, needs a try by hand |
+| 9. Seamless tiles | Done |
+| 9b. Platform pieces | Built, needs a try by hand |
 
 ## Decisions that span phases
 
@@ -254,11 +255,28 @@ Done when:
 Try by hand:
 - Compare the 3x3 preview at true size with blending off and on
 
+## Phase 9b: Platform pieces
+
+Goal: turn one Gemini picture of nine separate pieces into ground that forms a platform of any shape.
+
+- New asset type, Platform pieces (`terrain_`), with its own prompt wording and default tile size
+- Find the nine pieces, in three rows of three. Rows with more or fewer pieces, such as spare platforms, are ignored
+- Blend the joins, and make the pieces Gemini doesn't draw: ledges one tile high, pillars one tile wide, single blocks, and inside corners. That gives 47, saved as one picture of 8 x 6 tiles
+- "Try it in a level": a small level to draw in, with the same pieces the game would pick
+- Export a Godot `TileSet` that picks the pieces by itself and knows which part is solid
+- Manifest addition: `terrain` and `tileset`
+
+Done when: a platform drawn in Godot has the right corners and edges, and a character stands on the grass.
+
+**Built.** In the Tile tab, with the work in `core/terrain.py`. Real Godot 4.8 picked the same piece as ArtSuite for every tile of a test level, and a falling box landed on the surface.
+
+Not included: slopes, several looks for the same piece, and one kind of ground blending into another.
+
 ## Ideas for later
 
 Not planned. Ask before building any of these.
 
-- Platform pieces: cut a Gemini picture of separate corner, edge and middle pieces (such as `9slice grass.jpg`) into matching tiles, blend their joins, and set up a Godot `TileSet` that picks the right piece by itself
+- Slopes, and several looks for the same platform piece so the repeat is harder to notice
 - Colour adjustment and matching one asset's colours to another
 - Drop shadows
 - Typing or pasting a separate name for each cell of a sheet

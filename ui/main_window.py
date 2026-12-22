@@ -67,8 +67,10 @@ from core.steps import (
     piece_ids,
     apply_set,
     as_tile,
+    fit_terrain,
     fit_tile,
     starting_steps,
+    terrain_details,
     tile_data,
     with_shared,
     save_work,
@@ -76,6 +78,7 @@ from core.steps import (
     steps_for_another,
     usual_from,
 )
+from core.terrain import build_level
 from core.ui_kit import (
     FILL,
     FRAME,
@@ -90,6 +93,7 @@ from ui.canvas import WHEEL_STEP, Canvas, CellMark
 from ui.export_panel import ExportPanel
 from ui.frame_panel import GUIDES_USED, FramePanel
 from ui.image_strip import ImageStrip
+from ui.level_window import LevelWindow
 from ui.output_dialog import OutputDialog, move_to_recycle_bin
 from ui.panels import CUT, FINISHED, ORIGINAL, ImageInfoPanel, ViewPanel
 from ui.project_dialog import ProjectDialog
@@ -164,6 +168,7 @@ class MainWindow(QMainWindow):
         self.tile_panel = TilePanel()
         tile_dock = self.add_panel("Tile", self.tile_panel)
         self.tile_window = TileWindow(self)
+        self.level_window = LevelWindow(self)
         self.true_size = TrueSizeView()
         self._connect_session()
         self.export_panel = ExportPanel()
@@ -296,6 +301,9 @@ class MainWindow(QMainWindow):
         self.tile_panel.make_tile_requested.connect(
             lambda: self.export_panel.set_type("tile")
         )
+        self.tile_panel.make_terrain_requested.connect(
+            lambda: self.export_panel.set_type("terrain")
+        )
         self.tile_panel.region_requested.connect(
             lambda: self.view_panel.set_stage(CUT)
         )
@@ -389,6 +397,18 @@ class MainWindow(QMainWindow):
     def _show_tile(self) -> None:
         """Bring the Tile panel and the window of copies up to date."""
         found = [piece for piece in self.session.pieces if piece.pixels is not None]
+        if not found or not self.session.spec.is_terrain or self.project is None:
+            self.level_window.hide()
+        else:
+            terrain = found[0].terrain
+            tile = terrain.tile if terrain else None
+            self.tile_panel.show_terrain(tile, self.project.game_resolution)
+            self.tile_window.hide()
+            if terrain:
+                self.level_window.show_terrain(terrain)
+            else:
+                self.level_window.hide()
+            return
         tile = self.session.steps.tile
         if not found or not self.session.spec.is_tile or self.project is None:
             self.tile_panel.show_result(None, (1, 1))
@@ -400,11 +420,14 @@ class MainWindow(QMainWindow):
         self.tile_window.show_tile(found[0].pixels, repeats)
 
     def _open_tile_test(self) -> None:
-        first = not self.tile_window.isVisible()
-        self.tile_window.show()
-        self.tile_window.raise_()
+        window = self.tile_window
+        if self.session.spec.is_terrain:
+            window = self.level_window
+        first = not window.isVisible()
+        window.show()
+        window.raise_()
         if first:
-            self.tile_window.use_starting_size()
+            window.use_starting_size()
 
     def _guide_released(self) -> None:
         self.session.end_merge()
@@ -467,10 +490,13 @@ class MainWindow(QMainWindow):
             steps.resize,
             self.session.spec,
             self._record().asset_type,
-            repeats=self.session.spec.is_tile and steps.tile.enabled,
+            repeats=self.session.spec.is_terrain
+            or (self.session.spec.is_tile and steps.tile.enabled),
         )
         self.resize_panel.show_outline(steps.outline)
         self.sheet_panel.show_settings(steps.sheet)
+        # Platform pieces are found one by one, not cut along a grid.
+        self.sheet_panel.setEnabled(not self.session.spec.is_terrain)
         self.frame_panel.show_settings(steps.frame, self.session.spec)
         self.tile_panel.show_settings(
             steps.tile, self.session.spec, steps.sheet.enabled
@@ -484,7 +510,8 @@ class MainWindow(QMainWindow):
                 left, top, right, bottom = cell_boxes(steps.sheet, width, height)[0]
                 width, height = right - left, bottom - top
             spec = self.session.spec
-            if not (spec.is_frame or spec.is_tile):  # their size depends on the shape
+            fixed = not (spec.is_frame or spec.is_tile or spec.is_terrain)
+            if fixed:  # the others' size depends on the shape
                 self.export_panel.set_output(
                     output_size(steps.resize, spec, (width, height)), cells
                 )
@@ -522,7 +549,7 @@ class MainWindow(QMainWindow):
 
     def _result_ready(self) -> None:
         self._show_pixels()
-        self.true_size.show_asset(self.session.result)
+        self.true_size.show_asset(self._in_game())
         self.sheet_panel.show_pieces(self.session.pieces)
         self.resize_panel.show_drawn(self.session.pieces)
         self._show_cells()
@@ -530,10 +557,18 @@ class MainWindow(QMainWindow):
         self._show_tile()
         self._show_guides()
         found = [piece for piece in self.session.pieces if piece.pixels is not None]
-        if (self.session.spec.is_frame or self.session.spec.is_tile) and found:
+        spec = self.session.spec
+        if (spec.is_frame or spec.is_tile or spec.is_terrain) and found:
             height, width = found[0].pixels.shape[:2]
             cells = len(self.session.pieces) if self.session.steps.sheet.enabled else 0
             self.export_panel.set_output((width, height), cells)
+
+    def _in_game(self) -> np.ndarray | None:
+        """What to show at in-game size: platform pieces only make sense together."""
+        pieces = self.session.pieces
+        if self.session.spec.is_terrain and pieces and pieces[0].terrain:
+            return build_level(pieces[0].terrain, np.ones((2, 3)))
+        return self.session.result
 
     def _show_pixels(self) -> None:
         """Show the chosen version of the image."""
@@ -568,7 +603,7 @@ class MainWindow(QMainWindow):
                 # Sizes and guides for one kind of element don't suit another.
                 self.session.set_spec(self._spec())
                 self.session.change(with_shared(self.session.steps, start))
-            elif asset_type == "tile":
+            elif asset_type in ("tile", "terrain"):
                 self.session.set_spec(self._spec())
                 self.session.change(as_tile(self.session.steps, start))
         self.session.set_spec(self._spec())
@@ -820,6 +855,8 @@ class MainWindow(QMainWindow):
                         details[asset_id]["tile"] = asdict(tile)
                     if record.part:
                         details[asset_id] |= {"set": element, "part": record.part}
+                if spec.is_terrain:
+                    details[ids[image_name][0]] |= terrain_details(pieces[0])
                 if len(pieces) == 1 and pieces[0].opening is not None:
                     sides = ("left", "top", "right", "bottom")
                     area = dict(zip(sides, pieces[0].opening, strict=True))
@@ -1063,6 +1100,7 @@ class MainWindow(QMainWindow):
         self.frame_panel.set_active(False)
         self.tile_panel.set_active(False)
         self.tile_window.hide()
+        self.level_window.hide()
         self.stretch_window.hide()
         self.canvas.set_cells([])
         self.canvas.set_guides(None)
@@ -1248,8 +1286,8 @@ class MainWindow(QMainWindow):
         """The project's usual steps for this type, fitted to what is in the image."""
         colours = self._found_colours(rgba)
         grid = guess_grid(rgba, BackgroundSettings(colours))
-        if asset_type in KINDS:
-            grid = None  # rivets and gaps can look like a sheet
+        if asset_type in KINDS or asset_type == "terrain":
+            grid = None  # rivets, gaps and platform pieces can look like a sheet
         self._is_sheet = grid is not None
         if self.project is None:
             sheet = SheetSettings(False, *(grid or (4, 4)))
@@ -1259,6 +1297,8 @@ class MainWindow(QMainWindow):
             sharpen = 0 if self.project.is_pixel_art else PAINTED_SHARPEN
             usual = starting_steps(asset_type, part, sharpen)
         steps = start_from(usual, colours, grid)
+        if asset_type == "terrain":
+            return fit_terrain(steps, rgba)
         return fit_tile(steps, rgba) if asset_type == "tile" else steps
 
     def _found_colours(self, rgba: np.ndarray) -> tuple[str, ...]:

@@ -1,0 +1,244 @@
+"""Tests for building platforms of any shape from nine drawn pieces."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from core.export import export_assets, load_manifest, save_manifest
+from core.handoff import package_files, update_package
+from core.project import PRESETS, Project, ProjectError, create_project
+from core.resize import OutputSpec, ResizeSettings
+from core.steps import (
+    Steps,
+    apply_steps,
+    fit_terrain,
+    output_spec,
+    piece_ids,
+    terrain_details,
+)
+from core.terrain import (
+    CORNERS,
+    LAYOUT,
+    SIDES,
+    Terrain,
+    build_level,
+    find_pieces,
+    finish_terrain,
+    ground_shape,
+    sample_ground,
+    simplify,
+)
+
+SPEC = OutputSpec((32, 32), is_terrain=True)
+ON = ResizeSettings(True)
+SKY, STONE = 10, 6  # empty pixels above and beside the ground, but for grass blades
+DRAWN = 100
+
+
+def drawing(noise: int = 12, extra: bool = True) -> np.ndarray:
+    """Nine pieces with grass on top and stone at the sides, and two spare platforms."""
+    rng = np.random.default_rng(3)
+    picture = np.zeros((520, 420, 4), np.uint8)
+    for row in range(3):
+        for column in range(3):
+            piece = np.zeros((DRAWN, DRAWN, 4), np.uint8)
+            piece[...] = (120, 80, 40, 255)
+            if column == 0:
+                piece[:, :20] = (90, 90, 90, 255)
+                piece[:, :STONE] = 0
+            if column == 2:
+                piece[:, -20:] = (90, 90, 90, 255)
+                piece[:, -STONE:] = 0
+            if row == 0:
+                piece[SKY : SKY + 20] = (40, 160, 40, 255)  # hangs over the sides
+                piece[:SKY] = 0
+                piece[:SKY, 30:70:10] = piece[:SKY, 31:71:10] = (40, 160, 40, 255)
+            if row == 2:
+                piece[-8:, :30] = piece[-8:, 60:] = 0  # one stone hangs lower
+            speck = rng.integers(-noise, noise + 1, (DRAWN, DRAWN, 1))
+            solid = piece[..., 3] > 0
+            piece[..., :3] = np.where(
+                solid[..., None], np.clip(piece[..., :3] + speck, 0, 255), 0
+            )
+            y, x = 10 + row * 130, 10 + column * 130
+            picture[y : y + DRAWN, x : x + DRAWN] = piece
+    if extra:
+        picture[420:480, 20:120] = picture[420:480, 200:400] = (120, 80, 40, 255)
+    return picture
+
+
+@pytest.fixture(scope="module")
+def terrain() -> Terrain:
+    made = finish_terrain(drawing(), 50, ON, SPEC)
+    assert made is not None
+    return made
+
+
+def cell(terrain: Terrain, around: set[str]) -> np.ndarray:
+    column, row = LAYOUT[frozenset(around)]
+    width, height = terrain.tile
+    part = terrain.pixels[row * height : (row + 1) * height]
+    return part[:, column * width : (column + 1) * width]
+
+
+def test_layout_has_one_place_for_each_surrounding() -> None:
+    assert len(LAYOUT) == 47 == len(set(LAYOUT.values()))
+    everything = [*SIDES, *CORNERS]
+    for number in range(256):
+        around = frozenset(p for i, p in enumerate(everything) if number >> i & 1)
+        assert simplify(around) in LAYOUT
+
+
+def test_finds_nine_pieces_and_ignores_spare_ones() -> None:
+    boxes = find_pieces(drawing())
+    assert boxes is not None
+    assert [len(row) for row in boxes] == [3, 3, 3]
+    assert boxes[1][1] == (140, 140, 240, 240)
+    assert boxes[0][0] == (10, 10, 110, 110)
+
+
+def test_other_pictures_are_refused() -> None:
+    assert finish_terrain(np.zeros((200, 200, 4), np.uint8), 50, ON, SPEC) is None
+    whole = np.full((200, 200, 4), 255, np.uint8)
+    assert finish_terrain(whole, 50, ON, SPEC) is None
+    missing = drawing(extra=False)
+    missing[140:240, 140:240] = 0
+    assert finish_terrain(missing, 50, ON, SPEC) is None
+
+
+def test_background_of_any_even_colour_is_found() -> None:
+    picture = np.full((520, 420, 4), 255, np.uint8)
+    drawn = drawing()
+    solid = drawn[..., 3] > 0
+    picture[solid] = drawn[solid]
+    steps = fit_terrain(Steps(resize=ON), picture)
+    assert steps.background.colours == ("#FFFFFF",)
+    (piece,) = apply_steps(picture, steps, SPEC)
+    assert piece.terrain is not None
+    noisy = np.random.default_rng(0).integers(0, 256, (90, 90, 4), np.uint8)
+    noisy[..., 3] = 255
+    assert fit_terrain(Steps(), noisy) == Steps()
+
+
+def test_size_and_surface(terrain: Terrain) -> None:
+    assert terrain.pixels.shape == (6 * 32, 8 * 32, 4)
+    left, top, right, bottom = terrain.insets
+    assert 2 <= top <= 5
+    assert 1 <= left <= 3 and 1 <= right <= 3
+    assert 1 <= bottom <= 4
+
+
+def test_inside_corner_is_open_only_at_its_corner(terrain: Terrain) -> None:
+    around = {*SIDES, *CORNERS} - {"top_right"}
+    alpha = cell(terrain, around)[..., 3]
+    assert alpha[0, -1] < 10
+    assert alpha[:, :24].min() >= 240
+    assert alpha[8:].min() >= 240
+
+
+@pytest.mark.parametrize("join", [0, 50, 100])
+def test_neighbours_always_have_matching_outlines(join: int) -> None:
+    made = finish_terrain(drawing(), join, ON, SPEC)
+    assert made is not None
+    rng = np.random.default_rng(1)
+    ground = rng.random((14, 14)) < 0.6
+    level = build_level(made, ground)[..., 3].astype(int)
+    size = 32
+    for row, column in np.argwhere(ground):
+        y, x = row * size, column * size
+        if column + 1 < 14 and ground[row, column + 1]:
+            edge = level[y : y + size, x + size - 1 : x + size + 1]
+            assert np.abs(edge[:, 0] - edge[:, 1]).max() <= 60
+        if row + 1 < 14 and ground[row + 1, column]:
+            edge = level[y + size - 1 : y + size + 1, x : x + size]
+            assert np.abs(edge[0] - edge[1]).max() <= 60
+
+
+def test_level_is_solid_inside(terrain: Terrain) -> None:
+    level = build_level(terrain, np.ones((3, 3)))
+    assert level[8:-6, 5:-5, 3].min() >= 240
+    assert (level[0, :, 3] == 0).any()
+    assert build_level(terrain, np.zeros((2, 2))).max() == 0
+
+
+def test_pixel_art_has_hard_edges_and_few_colours() -> None:
+    made = finish_terrain(
+        drawing(), 50, ResizeSettings(True, pixels=True, colour_limit=8), SPEC
+    )
+    assert made is not None
+    assert set(np.unique(made.pixels[..., 3])) == {0, 255}
+    solid = made.pixels[made.pixels[..., 3] > 0]
+    assert len(np.unique(solid, axis=0)) <= 8
+
+
+def test_is_repeatable(terrain: Terrain) -> None:
+    again = finish_terrain(drawing(), 50, ON, SPEC)
+    assert again is not None
+    assert np.array_equal(again.pixels, terrain.pixels)
+
+
+def test_ground_shape() -> None:
+    full = frozenset({*SIDES, *CORNERS})
+    insets = (3, 5, 4, 1)
+    assert ground_shape(full, (32, 32), insets) == [(0, 0), (32, 0), (32, 32), (0, 32)]
+    alone = ground_shape(frozenset(), (32, 32), insets)
+    assert alone == [(3, 5), (28, 5), (28, 31), (3, 31)]
+    notched = ground_shape(full - {"top_right"}, (32, 32), insets)
+    assert notched == [(0, 0), (28, 0), (28, 5), (32, 5), (32, 32), (0, 32)]
+
+
+def saved(tmp_path: Path) -> Project:
+    project = create_project(tmp_path, "Test", PRESETS[-1])
+    spec = output_spec(project, "terrain")
+    pieces = apply_steps(drawing(), Steps(resize=ON), spec)
+    ids = piece_ids("terrain_grass", pieces)
+    details = {"terrain_grass": terrain_details(pieces[0])}
+    export_assets(project, "terrain", ids, details=details)
+    return project
+
+
+def test_export_and_tile_set(tmp_path: Path) -> None:
+    project = saved(tmp_path)
+    files = package_files(project)
+    assert "assets/terrain_grass.tres" in files
+    entry = load_manifest(project)["assets"]["terrain_grass"]
+    assert (entry["width"], entry["height"]) == (512, 384)
+    assert entry["terrain"]["tile_width"] == entry["terrain"]["tile_height"] == 64
+    text = files["assets/terrain_grass.tres"].read_text(encoding="utf-8")
+    assert len(re.findall(r"^\d:\d/0 = 0$", text, re.M)) == 47
+    assert text.count("physics_layer_0/polygon_0/points") == 47
+    assert text.count("terrains_peering_bit/top_side = 0") == sum(
+        "top" in around for around in LAYOUT
+    )
+    guide = (project.output_folder / "ASSETS.md").read_text(encoding="utf-8")
+    assert "## Platforms" in guide and "terrain_grass.tres" in guide
+    prompts = (project.output_folder / "PROMPTS.md").read_text(encoding="utf-8")
+    assert "Build a platform level" in prompts
+
+
+def test_tile_set_goes_when_its_asset_does(tmp_path: Path) -> None:
+    project = saved(tmp_path)
+    update_package(project)
+    manifest = load_manifest(project)
+    manifest["assets"].clear()
+    save_manifest(project, manifest)
+    update_package(project)
+    assert not (project.output_folder / "assets/terrain_grass.tres").exists()
+
+
+def test_saving_other_pictures_is_refused(tmp_path: Path) -> None:
+    project = create_project(tmp_path, "Test", PRESETS[-1])
+    plain = np.full((64, 64, 4), 200, np.uint8)
+    (piece,) = apply_steps(plain, Steps(resize=ON), output_spec(project, "terrain"))
+    with pytest.raises(ProjectError, match="nine pieces"):
+        terrain_details(piece)
+
+
+def test_sample_level_shows_inside_corners() -> None:
+    ground = sample_ground()
+    assert ground.shape == (8, 14)
+    assert ground.max() == 1

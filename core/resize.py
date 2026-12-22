@@ -74,6 +74,7 @@ class OutputSpec:
     layout: str = FRAME_LAYOUT  # how to place the guides of a stretchable image
     has_opening: bool = False  # a bar's frame, with a fill inside
     is_tile: bool = False  # may be made to repeat
+    is_terrain: bool = False  # nine pieces that build a platform of any shape
 
 
 def output_size(settings: ResizeSettings, spec: OutputSpec, source: Size) -> Size:
@@ -137,14 +138,26 @@ def finish_asset(
         # square by square does.
         result = _harden(result)
     if settings.enabled and pixel:
-        limit = settings.colour_limit or spec.max_colours
-        if not spec.pixel_art:
-            limit = limit or PIXEL_COLOURS
-        if settings.colour_limit == 0 and spec.colours:
-            result = use_palette(result, spec.colours)
-        elif limit:
-            result = limit_colours(result, limit)
+        result = _limit(result, settings, spec)
     return result.copy() if result is rgba else result
+
+
+def make_crisp(
+    rgba: np.ndarray, settings: ResizeSettings, spec: OutputSpec
+) -> np.ndarray:
+    """Turn finished art into pixel art: hard edges and few colours."""
+    return _limit(_harden(rgba), settings, spec)
+
+
+def _limit(
+    rgba: np.ndarray, settings: ResizeSettings, spec: OutputSpec
+) -> np.ndarray:
+    if settings.colour_limit == 0 and spec.colours:
+        return use_palette(rgba, spec.colours)
+    limit = settings.colour_limit or spec.max_colours
+    if not spec.pixel_art:
+        limit = limit or PIXEL_COLOURS
+    return limit_colours(rgba, limit) if limit else rgba
 
 
 def _harden(rgba: np.ndarray) -> np.ndarray:

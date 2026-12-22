@@ -20,11 +20,13 @@ MAX_SIZE = 4096
 ASSET_TYPES: tuple[str, ...] = (
     "icon",
     "tile",
+    "terrain",
     "frame",
     "button",
     "bar",
     "sprite",
 )
+TERRAIN_SHEET = (8, 6)  # platform pieces are saved as one picture of 8 x 6 tiles
 STRETCHABLE = ("frame", "button", "bar")  # drawn at any size by the game
 Size = tuple[int, int]
 
@@ -65,6 +67,7 @@ def default_asset_sizes(base_unit: int) -> dict[str, Size]:
     multiples = {
         "icon": (1, 1),
         "tile": (1, 1),
+        "terrain": (1, 1),
         "frame": (4, 4),
         "button": (4, 1.5),
         "bar": (4, 1),
@@ -80,7 +83,11 @@ def is_usual_size(asset_type: str, size: Size, usual: Size) -> bool:
     """Whether an asset has its project's size for its type.
 
     Stretchable types keep their own proportions, so they only have to fit in it.
+    For platform pieces the usual size is that of one tile.
     """
+    if asset_type == "terrain":
+        columns, rows = TERRAIN_SHEET
+        return size == (usual[0] * columns, usual[1] * rows)
     if asset_type not in STRETCHABLE:
         return size == usual
     return size[0] <= usual[0] and size[1] <= usual[1]

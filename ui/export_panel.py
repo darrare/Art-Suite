@@ -21,6 +21,7 @@ from core.ui_kit import KINDS, is_matched
 TYPE_LABELS = {
     "icon": "Icon",
     "tile": "Tile (repeating surface)",
+    "terrain": "Platform pieces",
     "frame": "Frame (menu border)",
     "button": "Button",
     "bar": "Bar (health, mana)",
@@ -185,10 +186,13 @@ class ExportPanel(QWidget):
             return
         width, height = self._size
         text = f"{width} x {height} pixels"
+        if self.asset_type == "terrain":
+            text += " for all the pieces together"
         if self._cells:
             text += " each"
         usual = self._project.asset_sizes[self.asset_type]
-        if not is_usual_size(self.asset_type, self._size, usual):
+        usual_now = is_usual_size(self.asset_type, self._size, usual)
+        if not usual_now and self.asset_type != "terrain":  # the Tile tab says more
             text += (
                 f". This project's {self.asset_type}s are usually "
                 f"{usual[0]} x {usual[1]}."

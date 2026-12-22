@@ -9,6 +9,7 @@ import numpy as np
 
 from core.background import BackgroundSettings, remove_background
 from core.frame import Guides
+from core.terrain import Terrain
 
 MAX_CELLS = 16  # rows or columns
 GAP = 4  # pixels between images in the combined preview
@@ -44,7 +45,8 @@ class Piece:
     the edge of its cell, so part of it is probably missing. Frames also carry the
     ``guides`` they stretch by and the ``angle`` they were turned, and a bar's frame
     the ``opening`` its fill goes in, as distances from its edges. ``drawn`` is the
-    size in pixels that pixel art turned out to be drawn at.
+    size in pixels that pixel art turned out to be drawn at. Platform pieces carry
+    the finished ``terrain``.
     """
 
     pixels: np.ndarray | None
@@ -54,6 +56,7 @@ class Piece:
     angle: float = 0.0
     opening: Guides | None = None
     drawn: tuple[int, int] | None = None
+    terrain: Terrain | None = None
 
 
 def cell_boxes(settings: SheetSettings, width: int, height: int) -> list[Box]:

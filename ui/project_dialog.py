@@ -43,6 +43,7 @@ STYLE_LABELS = {
 SIZE_TIPS = {
     "icon": "Inventory items, skills and buttons.",
     "tile": "Ground and wall squares that repeat.",
+    "terrain": "One tile of a platform. A level is built from many of them.",
     "frame": "Menu panels and borders.",
     "button": "The most a button's picture may measure. The game stretches it.",
     "bar": "The most a health bar's picture may measure. The game stretches it.",

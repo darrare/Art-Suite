@@ -50,6 +50,7 @@ from core.resize import (
     is_pixel_art,
 )
 from core.sheet import MAX_CELLS, Piece, SheetSettings, split_sheet
+from core.terrain import find_backdrop, finish_terrain
 from core.tile import TileSettings, find_sky, finish_tile
 from core.ui_kit import FILL, FRAME, KINDS, default_opening, find_opening, match_parts
 
@@ -141,6 +142,7 @@ def output_spec(project: Project, asset_type: str, part: str = "") -> OutputSpec
         ),
         has_opening=asset_type == "bar" and part == FRAME,
         is_tile=asset_type == "tile",
+        is_terrain=asset_type == "terrain",
     )
 
 
@@ -197,8 +199,13 @@ def finish(
 ) -> list[Piece]:
     """Run the remaining tools on the result of ``cut_out``.
 
-    Gives one piece, or one per cell if the image is a sheet to split.
+    Gives one piece, or one per cell if the image is a sheet to split. Platform
+    pieces come as one picture. If they weren't found, it is the cut-out image and
+    has no ``terrain``.
     """
+    if spec.is_terrain:
+        terrain = finish_terrain(cut, steps.tile.join, steps.resize, spec)
+        return [Piece(terrain.pixels if terrain else cut, terrain=terrain)]
     pieces = split_sheet(cut, steps.sheet) if steps.sheet.enabled else [Piece(cut)]
     return [
         piece if piece.pixels is None else _finish_piece(piece, steps, spec, shared)
@@ -386,6 +393,14 @@ def fit_tile(steps: Steps, rgba: np.ndarray) -> Steps:
     return replace(steps, background=background, tile=replace(steps.tile, repeats=WIDE))
 
 
+def fit_terrain(steps: Steps, rgba: np.ndarray) -> Steps:
+    """Adapt a new picture of platform pieces, whatever colour is behind them."""
+    colour = None if steps.background.colours else find_backdrop(rgba)
+    if colour is None:
+        return steps
+    return replace(steps, background=replace(steps.background, colours=(colour,)))
+
+
 def as_tile(steps: Steps, start: Steps) -> Steps:
     """Turn another kind of asset into a tile, keeping a background that was chosen."""
     background = steps.background if steps.background.colours else start.background
@@ -396,6 +411,27 @@ def as_tile(steps: Steps, start: Steps) -> Steps:
         resize=start.resize,
         tile=start.tile,
     )
+
+
+def terrain_details(piece: Piece) -> dict[str, Any]:
+    """What the game needs to know about platform pieces, for their manifest entry.
+
+    Raises:
+        ProjectError: if the nine pieces weren't found.
+    """
+    if piece.terrain is None:
+        raise ProjectError(
+            "ArtSuite couldn't find the nine pieces of a platform in this picture. "
+            "The Tile tab says what it needs."
+        )
+    sides = ("left", "top", "right", "bottom")
+    return {
+        "terrain": {
+            "tile_width": piece.terrain.tile[0],
+            "tile_height": piece.terrain.tile[1],
+            "surface": dict(zip(sides, piece.terrain.insets, strict=True)),
+        }
+    }
 
 
 def tile_data(spec: OutputSpec, settings: TileSettings) -> TileData | None:
