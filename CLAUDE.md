@@ -54,7 +54,8 @@ The suite suggests what to type into Gemini, so a project's images stay consiste
 A suggested prompt is assembled from:
 
 - **Project style:** art style, mood, palette, lighting, outline and viewing angle, shared by every asset in the project
-- **Asset type:** composition rules for icons, tiles, frames, sprites and sheets
+- **Asset type:** composition rules for icons, tiles, frames, sprites, sheets and characters
+- **Action** (character animations only): every pose spelled out, from `core/actions.py`. This prompt goes with an attached picture of the character
 - **Subject:** what I want this time, such as "a copper ore chunk"
 
 Rules:
@@ -68,7 +69,7 @@ These are separate from `PROMPTS.md`, which holds prompts for the game's Claude.
 
 ## Input images
 
-Gemini only produces 1024x1024 images, and they are not clean source art. Expect:
+Gemini mostly produces 1024x1024 images, sometimes 1152x864 (such as sheets of poses), and they are not clean source art. Expect:
 
 - No real alpha channel: backgrounds are flat colour, noisy near-flat, or a painted-on fake checkerboard
 - Anti-aliased edges tinted by the background colour

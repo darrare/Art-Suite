@@ -4,8 +4,10 @@ from pathlib import Path
 
 import pytest
 
+from core.actions import ACTIONS, Action, own_action
 from core.project import ArtStyle, Palette, Project
 from core.prompts import (
+    CHARACTERS,
     SUBJECT_PLACEHOLDER,
     PromptType,
     Wording,
@@ -96,3 +98,48 @@ def test_wording_can_be_cleared(project: Project) -> None:
     project.prompts.style.edit("", suggest_style(project))
     assert style_text(project) == ""
     assert "\n\n\n" not in build_prompt(project, PromptType.ICON, "ore")
+
+
+def test_characters_are_kept_simple_enough_for_their_size(project: Project) -> None:
+    for height, wanted in ((128, "about 12"), (64, "at most 8"), (512, "limited set")):
+        project.asset_sizes["sprite"] = (height, height)
+        for kind in CHARACTERS:
+            text = suggest_type_text(project, kind)
+            assert f"only {height} pixels tall" in text
+            # The attached picture already settles how an animation looks.
+            assert (wanted in text) == (kind is PromptType.CHARACTER)
+
+
+def test_characters_are_seen_from_the_side(project: Project) -> None:
+    prompt = build_prompt(project, PromptType.CHARACTER, "a knight")
+    assert "facing right" in prompt and "from straight above" in prompt
+    assert "straight on" not in prompt and "top left" not in prompt
+    project.prompts.style.edit("Ink on paper.", suggest_style(project))
+    assert "Ink on paper." in build_prompt(project, PromptType.CHARACTER, "a knight")
+
+
+@pytest.mark.parametrize("action", ACTIONS, ids=lambda action: action.key)
+def test_animation_describes_every_pose(project: Project, action: Action) -> None:
+    prompt = build_prompt(project, PromptType.ANIMATION, "", action)
+    count = action.columns * action.rows
+    assert len(action.poses) == count == len(set(action.poses))
+    assert f"Exactly {count} poses" in prompt
+    assert f"{action.columns} columns and {action.rows} rows" in prompt
+    assert f"\n{count}. {action.poses[-1]}" in prompt
+    assert "attached picture" in prompt and SUBJECT_PLACEHOLDER not in prompt
+    assert "4:3" in prompt and "1024x1024" not in prompt
+    assert ("leads back into the first" in prompt) == action.loops
+    assert action.loops or action.poses[0].startswith("Stands")
+
+
+def test_animation_of_the_users_own_action(project: Project) -> None:
+    action = own_action(" drinks a potion. ")
+    prompt = build_prompt(project, PromptType.ANIMATION, "a knight.", action)
+    assert "the character drinks a potion. Exactly 6 poses" in prompt
+    assert "attached picture (a knight)." in prompt
+
+
+def test_only_animations_mention_an_action(project: Project) -> None:
+    for kind in PromptType:
+        if kind is not PromptType.ANIMATION:
+            assert "The action:" not in build_prompt(project, kind, "ore")

@@ -6,10 +6,16 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from core.actions import ACTIONS, Action, describe_action
+
 if TYPE_CHECKING:
     from core.project import Project
 
 SUBJECT_PLACEHOLDER = "[type a subject]"
+LIGHT = "Soft light from the top left."
+VIEW = "Seen straight on, with no perspective."
+# The game mirrors a character to face left, which would mirror its light too.
+CHARACTER_LIGHT = "Soft light from straight above."
 
 # Strong colours that rarely appear in game art, so they are easy to remove.
 BACKGROUND_COLOURS: dict[str, str] = {
@@ -34,6 +40,11 @@ class PromptType(Enum):
     BAR_FILL = "bar_fill"
     SPRITE = "sprite"
     SHEET = "sheet"
+    CHARACTER = "character"
+    ANIMATION = "animation"
+
+
+CHARACTERS = (PromptType.CHARACTER, PromptType.ANIMATION)
 
 
 @dataclass
@@ -102,9 +113,9 @@ def suggest_style(project: Project) -> str:
     elif project.palette.max_colours:
         parts.append(f"Use no more than {project.palette.max_colours} colours.")
     parts += [
-        "Soft light from the top left.",
+        LIGHT,
         outline,
-        "Seen straight on, with no perspective.",
+        VIEW,
     ]
     return " ".join(parts)
 
@@ -169,7 +180,34 @@ def suggest_type_text(project: Project, prompt_type: PromptType) -> str:
             "the same size, with wide empty gaps so that nothing touches. No grid "
             "lines, boxes or labels."
         ),
+        PromptType.CHARACTER: (
+            "One character for a side-view game, standing relaxed and facing right. "
+            "Seen from the side at eye level, turned just enough towards the viewer to "
+            "read the face. The whole body is visible, with an empty margin on every "
+            "side. Both feet are flat on the ground, slightly apart, and the arms are "
+            "a little away from the body, so that every limb can be told apart. Hair "
+            "and clothes stay close to the body."
+        ),
+        PromptType.ANIMATION: (
+            "It is exactly the same character in every pose, and the same as in the "
+            "attached picture: face, hair, clothes, colours, proportions and level of "
+            "detail. It is seen from the side and faces right, also in the last pose. "
+            "It is drawn at the same size everywhere, never enlarged to fill the space, "
+            "and moves on the spot in the middle of its own cell. Whenever it stands, "
+            "its feet are at the same height as in the rest of the row. Anything it "
+            "holds stays in the same hand. There are wide empty gaps, so that no pose "
+            "touches another. No motion lines, trails, glow, dust or other effects, "
+            "and no numbers, grid lines or boxes."
+        ),
     }[prompt_type]
+    height = project.asset_sizes["sprite"][1]
+    if prompt_type is PromptType.CHARACTER:
+        return f"{text} {_simple_enough(height)}"
+    if prompt_type is PromptType.ANIMATION:
+        return (
+            f"{text} In the game the character is only {height} pixels tall, so add no "
+            "detail that the attached picture doesn't have."
+        )
     # A sheet is cut into icons, so it is judged at icon size.
     size_key = {PromptType.SHEET: "icon", PromptType.BAR_FILL: "bar"}.get(
         prompt_type, prompt_type.value
@@ -181,6 +219,27 @@ def suggest_type_text(project: Project, prompt_type: PromptType) -> str:
             "shapes, strong contrast and very little fine detail."
         )
     return text
+
+
+def _simple_enough(height: int) -> str:
+    """Ask for a character with no more detail than its size in the game can show."""
+    text = f"In the game the character is only {height} pixels tall, so draw it simply: "
+    if height <= 80:
+        text += (
+            "about three heads tall, with a large head, large hands and dots for eyes, "
+            "made of a few big shapes in at most 8 flat colours with a thick outline."
+        )
+    elif height <= 160:
+        text += (
+            "about four heads tall, with a slightly large head and hands and a simple "
+            "face, made of big, plain shapes in about 12 colours with a bold outline."
+        )
+    else:
+        text += "clear, plain shapes in a limited set of colours, with a bold outline."
+    return (
+        f"{text} Leave out everything that would be too small to see, such as rivets, "
+        "stitches, scratches, thin straps, chain mail and patterns on the clothes."
+    )
 
 
 def style_text(project: Project) -> str:
@@ -208,14 +267,33 @@ def another_version_text() -> str:
     )
 
 
-def build_prompt(project: Project, prompt_type: PromptType, subject: str) -> str:
-    """Assemble the full prompt to paste into Gemini."""
-    subject = subject.strip().rstrip(".") or SUBJECT_PLACEHOLDER
-    parts = [
-        f"Create a 2D game asset: {subject}.",
-        type_text(project, prompt_type).strip(),
-        style_text(project).strip(),
-    ]
+def build_prompt(
+    project: Project,
+    prompt_type: PromptType,
+    subject: str,
+    action: Action = ACTIONS[0],
+) -> str:
+    """Assemble the full prompt to paste into Gemini.
+
+    ``action`` is what the character does, for an animation. That prompt goes with a
+    picture of the character, so its ``subject`` may be left empty.
+    """
+    subject = subject.strip().rstrip(".")
+    style = style_text(project).strip()
+    if prompt_type in CHARACTERS:
+        style = style.replace(LIGHT, CHARACTER_LIGHT).replace(VIEW, "").strip()
+    if prompt_type is PromptType.ANIMATION:
+        who = f" ({subject})" if subject else ""
+        opening = (
+            "Create an animation sheet for a 2D game, with the character in the "
+            f"attached picture{who}."
+        )
+    else:
+        opening = f"Create a 2D game asset: {subject or SUBJECT_PLACEHOLDER}."
+    parts = [opening]
+    if prompt_type is PromptType.ANIMATION:
+        parts.append(describe_action(action))
+    parts += [type_text(project, prompt_type).strip(), style]
     if prompt_type is not PromptType.TILE:  # a tile has no background
         name = project.prompts.background
         if name == TRANSPARENT:
@@ -229,7 +307,9 @@ def build_prompt(project: Project, prompt_type: PromptType, subject: str) -> str
                 f"({BACKGROUND_COLOURS[name]}), with no gradient, texture or "
                 f"pattern. No {name} appears anywhere in the subject."
             )
-    parts.append(
-        "No cast shadow, text, watermark or signature. Square image, 1024x1024."
-    )
+    # Poses in rows need more width than a square gives them.
+    shape = "Square image, 1024x1024."
+    if prompt_type is PromptType.ANIMATION:
+        shape = "Landscape image, 4:3."
+    parts.append(f"No cast shadow, text, watermark or signature. {shape}")
     return "\n\n".join(part for part in parts if part)

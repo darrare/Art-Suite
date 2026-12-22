@@ -45,6 +45,8 @@ Two pictures from the same prompt rarely have quite the same colours. Pick one a
 
 Each project remembers its art style, mood, light and sizes. ArtSuite turns those into a prompt that asks for pictures that are easy to process, and you only type the subject. The wording can be edited.
 
+For characters it asks for one simple picture first, with no more detail than the character's size in the game can show. Then it describes each action, such as walking or attacking, pose by pose.
+
 ![The prompt panel next to a sheet of finished rings](docs/images/prompt.png)
 
 ## Getting started
@@ -124,7 +126,8 @@ venv\Scripts\python.exe -m pytest
 
 - Only tested on Windows.
 - The prompts and defaults are tuned for Gemini's 1024x1024 pictures. Others work too, but may need more adjusting.
-- Character animation sheets and sloped platforms aren't supported yet.
+- ArtSuite writes prompts for character animations, but can't yet turn the sheets into animations. That is planned as [phase 10](PHASES.md#phase-10-character-animations).
+- Sloped platforms aren't supported.
 - Health bars fill from left to right only.
 
 ## Credits

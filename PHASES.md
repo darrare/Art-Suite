@@ -18,6 +18,7 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 | 8c. Pixel art checkbox | Built, needs a try with real Gemini pixel art |
 | 9. Seamless tiles | Done |
 | 9b. Platform pieces | Done. Versions of each piece need a try by hand |
+| 10. Character animations | Next. The prompts are built, the rest isn't started |
 
 ## Decisions that span phases
 
@@ -294,6 +295,54 @@ Not included: slopes, and one kind of ground blending into another.
 - The pictures of one button change together, so hovering still looks brighter. All versions of platform pieces change together, so they still join
 - The changes belong to one picture. New images don't start with them, but "Use these settings on other images" does copy them
 
+## Phase 10: Character animations
+
+Goal: turn Gemini's sheets of poses into a character that moves in the game: always the same size, feet steady on the ground, and playing by itself in Godot.
+
+**The prompts are already built** (`core/actions.py`, `core/prompts.py`, and "Character (start here)" and "Character animation" in the prompt panel). First one picture of the character, then one sheet per action with that picture attached. `core/actions.py` also knows each action's grid, pose count and whether it loops. Use that as the starting settings instead of guessing again.
+
+Needs from you:
+- One character made with the "Character (start here)" prompt, and sheets for at least Stand still, Walk and Attack, in a project's input folder
+- The older `warrior_walk`, `warrior_swing`, `warrior_die` and `image_969be11d` in Avendia are too detailed for the game, but fine for testing. Work on copies, as always
+
+What the first sheets showed (December 2026):
+- Gemini kept the face, clothes, colours and size the same within a sheet and between sheets, so whole poses can be used. Moving separate body parts in Godot isn't needed
+- The sheets were 1152x864, not 1024x1024, with real transparency. See-through pixels hide leftover colours, so never look at colour without alpha
+- Poses sat within about 10 pixels of the middle of their cell sideways, but some swords reached far to one side. So the cell is a good anchor, and the middle of the visible pixels is not
+- The feet in one row of standing poses differed by up to 9 pixels of 432, which would show as bobbing. In the die sheet the lowest pixel is sometimes the sword
+- The same standing character measured 370 to 376 pixels in all three warrior sheets. A raised sword made one pose 392 high, so the height of the visible pixels isn't the height of the character
+- A dropped sword is a separate piece that belongs to the pose of its cell
+- Gemini repeated half of the walk, and painted sword trails. The new prompts ask for neither, but expect to need "leave this pose out"
+
+Build:
+- New asset type, Character (`character_`), with its own default size: the standing height in the game, at first the project's sprite height. Each picture is one action of a character, such as `character_warrior_walk`. Reuse the way buttons are made of parts (`core/ui_kit.py`). Point the prompts at the new size
+- An Animate tab, offered only for this type. Sheet, Frame and Tile are not
+- Cut the poses out by cell, and keep loose pieces with their own cell
+- **One scale for the whole character.** Take it from a standing pose, which every action that doesn't loop begins with, and use it for all of its sheets. Never fit each pose to the size, or the character would grow when it crouches. Offer a slider for a sheet that Gemini drew larger or smaller
+- **Line up the poses.** Sideways by cell. Up and down by a ground line per row, leaving poses in the air where they are. Let me nudge one pose by hand
+- Leave poses out, repeat them, and change their order
+- One canvas size for all of a character's poses, large enough for the widest, with the feet at the same spot in all of them
+- The existing tools still apply: background, colour, sharpen, border and pixel art. All poses of a character share one palette
+- **Player:** plays the action at true game size and enlarged, with speed, pause, step, a ground line, a faint previous pose, and left or right. It must stay smooth, so finish the poses in the background first
+- Export one PNG per action, and one Godot `SpriteFrames` `.tres` per character with every action, its speed and whether it loops
+- Handoff: an `ASSETS.md` section on using it with `AnimatedSprite2D`: placing it by the feet, `flip_h` to face left, and starting an action. Add an example to `PROMPTS.md`
+- Manifest addition: `animation`, with character, action, pose size and count, speed, loop and where the feet are. It only adds to entries of the new type. Tell me before changing anything that exists
+
+Suggested order: cut, scale and line up in `core/` with tests; then the tab and player; then export and handoff. Show me the player before starting on the export.
+
+Done when:
+- Made-up test sheets with known offsets and sizes line up exactly
+- Walk and Attack play without the character bobbing, sliding or changing size
+- Switching between two actions doesn't make the character jump
+- In real Godot 4.8 the exported character plays every action, faces both ways and stands on the ground of a platform set
+
+Try by hand:
+- Play Walk at true size for a while, and watch the feet and the head
+- Leave out one pose, and nudge another
+- Paste the new example from `PROMPTS.md` to the game's Claude
+
+Not included: top-down characters seen from the front and back, separate effects such as sword trails, and hit areas.
+
 ## Ideas for later
 
 Not planned. Ask before building any of these.
@@ -302,4 +351,3 @@ Not planned. Ask before building any of these.
 - Drop shadows
 - Typing or pasting a separate name for each cell of a sheet
 - Manual pixel touch-up (eraser, pencil)
-- Character animation sheets with frame alignment and playback
