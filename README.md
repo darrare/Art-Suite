@@ -103,7 +103,7 @@ The folder explains itself, so an AI coding assistant such as Claude can use the
 | `core/` | All image processing, project settings and export. Doesn't know about the window. |
 | `ui/` | The window, panels and previews, made with PySide6. Contains no pixel math. |
 | `tests/` | Tests for `core/`, using small made-up pictures whose right answer is known. |
-| `projects/` | Your games: settings, the untouched input pictures, and the output. |
+| `projects/` | Your games: settings, the untouched input pictures, and the output. They stay on your computer: git ignores them. |
 
 Some choices that shape it:
 
@@ -132,3 +132,7 @@ venv\Scripts\python.exe -m pytest
 - Finding the grid in uneven pixel art builds on an idea from [Sprite Fusion Pixel Snapper](https://github.com/Hugo-Dz/spritefusion-pixel-snapper) by Hugo Duprez (MIT License).
 - Made with [PySide6](https://doc.qt.io/qtforpython-6/), [Pillow](https://python-pillow.org/), [NumPy](https://numpy.org/), [OpenCV](https://opencv.org/) and [SciPy](https://scipy.org/).
 - Written with [Claude Code](https://claude.com/claude-code).
+
+## Licence
+
+[MIT](LICENSE). You may use, change and share ArtSuite, as long as you keep the licence notice.
