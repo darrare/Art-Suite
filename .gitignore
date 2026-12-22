@@ -1,3 +1,11 @@
 venv/
 __pycache__/
 .pytest_cache/
+
+# Pictures: raw ones from Gemini and finished ones for the game
+projects/*/input/**/*.[pP][nN][gG]
+projects/*/input/**/*.[jJ][pP][gG]
+projects/*/input/**/*.[jJ][pP][eE][gG]
+projects/*/input/**/*.[wW][eE][bB][pP]
+projects/*/input/**/*.[bB][mM][pP]
+projects/*/output/**/*.png
