@@ -21,11 +21,12 @@ from PIL import Image
 from core.export import (
     MANIFEST_FILE,
     asset_path,
+    default_description,
     load_manifest,
     project_info,
     save_manifest,
 )
-from core.frame import TILE, TILE_FIT, smallest_size
+from core.frame import BOTH, TALL, TILE, TILE_FIT, WIDE, smallest_size
 from core.project import ASSET_TYPES, Project, ProjectError
 
 GAME_FOLDER = "artsuite"  # the package's folder inside a Godot project
@@ -54,6 +55,8 @@ def update_package(project: Project) -> None:
     texts: dict[Path, str] = {}
     folder = project.output_folder / "assets"
     for asset_id, entry in entries.items():
+        if not entry.get("description"):
+            entry["description"] = default_description(asset_id, entry)
         if "frame" in entry:
             entry["frame"]["center_is_empty"] = _center_is_empty(
                 asset_path(project, asset_id), entry
@@ -77,8 +80,8 @@ def update_package(project: Project) -> None:
         ) from error
 
 
-def set_description(project: Project, asset_id: str, text: str) -> None:
-    """Remember what an asset shows. An empty text forgets it.
+def set_description(project: Project, asset_id: str, text: str) -> str:
+    """Remember what an asset shows, and return it. Empty goes back to its name.
 
     Raises:
         ProjectError: if the asset isn't in the manifest or it can't be saved.
@@ -87,11 +90,10 @@ def set_description(project: Project, asset_id: str, text: str) -> None:
     if asset_id not in manifest["assets"]:
         raise ProjectError(f"There is no asset called {asset_id}.")
     text = " ".join(text.split())[:MAX_DESCRIPTION]
-    if text:
-        manifest["assets"][asset_id]["description"] = text
-    else:
-        manifest["assets"][asset_id].pop("description", None)
+    entry = manifest["assets"][asset_id]
+    entry["description"] = text or default_description(asset_id, entry)
     save_manifest(project, manifest)
+    return entry["description"]
 
 
 def _write(path: Path, text: str) -> None:
@@ -113,11 +115,55 @@ def _center_is_empty(path: Path, entry: dict[str, Any]) -> bool:
         return False  # a missing picture is reported when the package is sent
     margins = entry["frame"]["margins"]
     height, width = alpha.shape
+    if "fill_area" in entry:
+        margins = entry["fill_area"]  # what matters is where the fill goes
+    elif _direction(entry) == WIDE:  # its margins include the top and bottom edges
+        margins = {**margins, "top": height * 2 // 5, "bottom": height * 2 // 5}
+    elif _direction(entry) == TALL:
+        margins = {**margins, "left": width * 2 // 5, "right": width * 2 // 5}
     middle = alpha[
         margins["top"] : height - margins["bottom"],
         margins["left"] : width - margins["right"],
     ]
     return middle.size == 0 or float(np.median(middle)) < 128
+
+
+def _direction(entry: dict[str, Any]) -> str:
+    return entry["frame"].get("stretches", BOTH)
+
+
+def _least(entry: dict[str, Any]) -> tuple[int, int]:
+    """The smallest size a stretchable asset can be drawn at."""
+    guides = tuple(entry["frame"]["margins"].values())
+    return smallest_size(guides, _direction(entry), (entry["width"], entry["height"]))
+
+
+def _least_text(entry: dict[str, Any]) -> str:
+    fixed = {WIDE: ", **height fixed**", TALL: ", **width fixed**"}
+    return "x".join(map(str, _least(entry))) + fixed.get(_direction(entry), "")
+
+
+def _sample_size(entry: dict[str, Any], width: int, height: int) -> tuple[int, int]:
+    """A size for sample code, near the one given, that suits the asset."""
+    least, direction = _least(entry), _direction(entry)
+    return (
+        least[0] if direction == TALL else max(width, least[0] * 2),
+        least[1] if direction == WIDE else max(height, least[1]),
+    )
+
+
+def _fixed_rule(entries: Entries) -> list[str]:
+    """How to use 3-slice assets, if there are any."""
+    if all(_direction(e) == BOTH for e in entries.values() if "frame" in e):
+        return []
+    return [
+        "**Height fixed** or **width fixed** in the table means that it only grows the "
+        "other way (3-slice). Keep it at exactly that height or width, or its ends "
+        "distort. Containers stretch their children, so inside one also set "
+        "`size_flags_vertical = Control.SIZE_SHRINK_CENTER` for a fixed height, or "
+        "`size_flags_horizontal` for a fixed width. Its text or contents must fit "
+        "inside, because they would push it larger."
+    ]
 
 
 def stylebox_text(asset_id: str, entry: dict[str, Any]) -> str:
@@ -189,7 +235,8 @@ def assets_text(manifest: dict[str, Any]) -> str:
         )
         + "- If you need art that isn't here, or another size, ask the owner to "
         "export it from ArtSuite. Don't invent file names or draw a replacement.\n"
-        "- If an asset has no description, open its PNG and look before using it.",
+        "- If a description is missing or doesn't say much, open the PNG and look "
+        "before using it.",
     ]
     for kind in ASSET_TYPES:
         chosen = {i: e for i, e in entries.items() if e["type"] == kind}
@@ -233,10 +280,21 @@ def _table(entries: Entries) -> str:
 
 
 def _example(entries: Entries) -> tuple[str, dict[str, Any]]:
-    """The asset to use in sample code: a described one if possible."""
-    described = [i for i, entry in entries.items() if entry.get("description")]
+    """The asset to use in sample code: one the user has described if possible."""
+    described = [
+        i
+        for i, entry in entries.items()
+        if entry.get("description", "").lower() not in ("", default_description(i, entry))
+    ]
     asset_id = (described or list(entries))[0]
     return asset_id, entries[asset_id]
+
+
+def _both_ways(entries: Entries) -> Entries:
+    """The stretchable assets that can be a menu's border, growing both ways."""
+    return {
+        i: e for i, e in entries.items() if "frame" in e and _direction(e) == BOTH
+    }
 
 
 def _icons(entries: Entries, pixel: bool) -> list[str]:
@@ -253,7 +311,7 @@ icon.custom_minimum_size = Vector2({entry['width']}, {entry['height']})
 add_child(icon)
 ```""",
         "Numbered icons came from one sheet. The numbers only show their order, so "
-        "go by the description.",
+        "go by the description. If that only repeats the number, look at the picture.",
         _table(entries),
     ]
 
@@ -292,14 +350,15 @@ def _frames(entries: Entries, pixel: bool) -> list[str]:
     fixed = {i: e for i, e in entries.items() if "frame" not in e}
     parts = ["## Frames"]
     if stretchy:
-        asset_id, entry = _example(stretchy)
+        _, entry = _example(_both_ways(stretchy) or stretchy)
         frame = entry["frame"]
         margins = frame["margins"]
-        least = smallest_size(tuple(margins.values()))
-        size = (max(480, least[0] * 2), max(320, least[1] * 2))
+        size = _sample_size(entry, 480, max(320, _least(entry)[1] * 2))
         parts += [
-            "Borders for menus, panels and buttons that can be **any size**. The "
-            "corners never change; the sides and middle grow to fit (9-slice).",
+            "Borders for menus, panels and buttons that can be **any size**, unless the "
+            "table says otherwise. The corners never change; the sides and middle grow "
+            "to fit (9-slice).",
+            *_fixed_rule(stretchy),
             "**For a menu or panel**, use a `PanelContainer` with the ready-made "
             "style. Its children are kept clear of the corners automatically:",
             f"""```gdscript
@@ -367,12 +426,14 @@ def _buttons(entries: Entries, pixel: bool) -> list[str]:
     parts = {part: e for part, e in sets[name].items() if "stylebox" in e}
     text = [
         "## Buttons",
-        "Blank buttons that can be **any size**. Godot adds the text. Each has one "
-        "picture per state, all lined up, so nothing moves when the state changes.",
+        "Blank buttons that can be **any size**, unless the table says otherwise. Godot "
+        "adds the text. Each has one picture per state, all lined up, so nothing moves "
+        "when the state changes.",
+        *_fixed_rule(entries),
     ]
     if parts:
         first = next(iter(parts.values()))
-        least = smallest_size(tuple(first["frame"]["margins"].values()))
+        size = _sample_size(first, 200, 48)
         styles = "\n".join(
             f'button.add_theme_stylebox_override("{part or "normal"}", '
             f'load("{GAME_PATH}/{e["stylebox"]}"))'
@@ -386,7 +447,7 @@ var button := Button.new()
 button.text = "Play"
 {styles}
 button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-button.custom_minimum_size = Vector2({max(200, least[0] * 2)}, {max(least[1], 48)})
+button.custom_minimum_size = Vector2({size[0]}, {size[1]})
 add_child(button)
 ```""",
             "- To use one look everywhere, put these styles in a `Theme` instead of on "
@@ -408,9 +469,7 @@ add_child(button)
         for part, entry in states.items():
             least = "can't be stretched"
             if "frame" in entry:
-                least = "x".join(
-                    map(str, smallest_size(tuple(entry["frame"]["margins"].values())))
-                )
+                least = _least_text(entry)
             rows.append(
                 f"| `{set_name}` | {part or 'normal'} | `{entry['id']}` | "
                 f"{_cell(entry)} | {entry['width']}x{entry['height']} | {least} |"
@@ -429,6 +488,7 @@ def _bars(entries: Entries, pixel: bool) -> list[str]:
         "## Bars",
         "For health, mana, progress and so on. A bar is a **frame** with a **fill** "
         "inside. Any fill works with any frame, so one frame can serve several bars.",
+        *_fixed_rule(frames),
     ]
     ready = {i: e for i, e in frames.items() if "frame" in e and "fill_area" in e}
     if ready:
@@ -447,20 +507,22 @@ def _bars(entries: Entries, pixel: bool) -> list[str]:
         )
     rows = [
         "| ID | Part | What it shows | Picture | Margins: left, top, right, bottom | "
-        "Fill area: left, top, right, bottom | Middle |",
-        "|---|---|---|---|---|---|---|",
+        "Fill area: left, top, right, bottom | Middle | Smallest size |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for asset_id, entry in (frames | fills).items():
-        margins = area = middle = "-"
+        margins = area = middle = least = "-"
         if "frame" in entry:
             margins = ", ".join(map(str, entry["frame"]["margins"].values()))
         if "fill_area" in entry:
             area = ", ".join(map(str, entry["fill_area"].values()))
             if "frame" in entry:
                 middle = "empty" if entry["frame"]["center_is_empty"] else "filled"
+                least = _least_text(entry)
         rows.append(
             f"| `{asset_id}` | {entry['part']} | {_cell(entry)} | "
-            f"{entry['width']}x{entry['height']} | {margins} | {area} | {middle} |"
+            f"{entry['width']}x{entry['height']} | {margins} | {area} | {middle} | "
+            f"{least} |"
         )
     text.append("\n".join(rows) + f"\n\nEach one is `{GAME_PATH}/assets/<ID>.png`.")
     return text
@@ -470,8 +532,7 @@ def _bar_code(frame: dict[str, Any], fill: dict[str, Any] | None) -> str:
     """Sample code for a bar, with its layers in the right order."""
     area, edge = frame["fill_area"], frame["frame"]
     margins = edge["margins"]
-    least = smallest_size(tuple(margins.values()))
-    size = (max(frame["width"], least[0] * 2), max(frame["height"], least[1]))
+    size = _sample_size(frame, frame["width"], frame["height"])
     lines = [
         "```gdscript",
         "var bar := Control.new()",
@@ -530,12 +591,16 @@ def _mode_constant(mode: str) -> str:
 def _frame_row(asset_id: str, entry: dict[str, Any]) -> str:
     frame = entry["frame"]
     margins = tuple(frame["margins"].values())
-    least = smallest_size(margins)
+    wider = _SIDE_WORDS.get(frame["horizontal"], "stretch")
+    taller = _SIDE_WORDS.get(frame["vertical"], "stretch")
+    if _direction(entry) == WIDE:
+        taller = "never"
+    elif _direction(entry) == TALL:
+        wider = "never"
     return (
         f"| `{asset_id}` | {_cell(entry)} | {entry['width']}x{entry['height']} | "
         f"{', '.join(map(str, margins))} | "
-        f"{_SIDE_WORDS.get(frame['horizontal'], 'stretch')} | "
-        f"{_SIDE_WORDS.get(frame['vertical'], 'stretch')} | {least[0]}x{least[1]} | "
+        f"{wider} | {taller} | {_least_text(entry)} | "
         f"{'empty' if frame['center_is_empty'] else 'filled'} |"
     )
 
@@ -589,7 +654,7 @@ def prompts_text(manifest: dict[str, Any]) -> str:
             f"anything visual, and to never edit files inside {GAME_FOLDER}/.",
         )
     ]
-    frames = {i: e for i, e in by_type["frame"].items() if "frame" in e}
+    frames = _both_ways(by_type["frame"])
     icons = by_type["icon"]
     if icons:
         prompts.append(

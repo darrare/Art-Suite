@@ -203,3 +203,26 @@ def test_whole_frame_pipeline() -> None:
     assert piece_ids(base, [piece])[0][0] == base
     (icon,) = apply_steps(source, steps, OutputSpec((256, 256)))
     assert icon.guides is None and icon.angle == 0
+
+
+@pytest.mark.parametrize("mode", ["stretch", "tile", "tile_fit"])
+def test_a_3_slice_only_grows_one_way(mode: str) -> None:
+    ribbon = np.zeros((40, 200, 4), np.uint8)
+    ribbon[5:35] = (150, 30, 30, 255)
+    ribbon[:, :30] = ribbon[:, -34:] = (200, 170, 60, 255)
+    settings = FrameSettings(stretches="wide", horizontal=mode, centre="clear")
+    done, guides = prepare_frame(ribbon, settings, False)
+    assert guides[1] == guides[3] == 0
+    assert 30 <= guides[0] <= 60 and 34 <= guides[2] <= 64
+    assert np.array_equal(done[:, :30], ribbon[:, :30])
+    assert (done[20, :, 3] == 255).all()  # the middle can't be cleared
+    assert smallest_size(guides, "wide", (200, 40)) == (guides[0] + guides[2], 40)
+    wide = stretch_frame(done, guides, mode, "stretch", (500, 40))
+    assert np.array_equal(wide[:, :30], ribbon[:, :30])
+    assert np.array_equal(wide[:, -34:], ribbon[:, -34:])
+    assert (wide[20, 70:400] == (150, 30, 30, 255)).all()
+    # The same picture on its side gives the same result.
+    settings = FrameSettings(stretches="tall", vertical=mode)
+    turned, sides = prepare_frame(ribbon.transpose(1, 0, 2).copy(), settings, False)
+    assert np.array_equal(turned.transpose(1, 0, 2), done)
+    assert sides == (0, guides[0], 0, guides[2])

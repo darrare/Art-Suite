@@ -77,6 +77,7 @@ def test_manifest_describes_the_asset(project: Project) -> None:
         "file": "assets/icon_a.png",
         "width": 7,
         "height": 5,
+        "description": "a",
     }
 
 
@@ -90,6 +91,7 @@ def test_frame_and_tile_details_have_a_place(project: Project) -> None:
         "horizontal": "tile",
         "vertical": "stretch",
         "draw_center": False,
+        "stretches": "both",
     }
     assert assets["tile_a"]["tile"] == {"seamless": True}
 

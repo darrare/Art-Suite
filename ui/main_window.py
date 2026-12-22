@@ -35,6 +35,7 @@ from core.export import (
     remove_assets,
     suggest_name,
 )
+from core.frame import as_used
 from core.handoff import update_package
 from core.image_io import (
     IMAGE_EXTENSIONS,
@@ -83,7 +84,7 @@ from ui.background_panel import BackgroundPanel
 from ui.batch_dialog import BatchDialog
 from ui.canvas import WHEEL_STEP, Canvas, CellMark
 from ui.export_panel import ExportPanel
-from ui.frame_panel import FramePanel
+from ui.frame_panel import GUIDES_USED, FramePanel
 from ui.image_strip import ImageStrip
 from ui.output_dialog import OutputDialog, move_to_recycle_bin
 from ui.panels import CUT, FINISHED, ORIGINAL, ImageInfoPanel, ViewPanel
@@ -330,7 +331,8 @@ class MainWindow(QMainWindow):
         """Draw a frame's guides over the finished asset, ready to drag."""
         pieces = self.session.pieces
         single = len(pieces) == 1 and self.view_panel.stage == FINISHED
-        self.canvas.set_guides(pieces[0].guides if single else None)
+        used = GUIDES_USED[self.session.steps.frame.stretches]
+        self.canvas.set_guides(pieces[0].guides if single else None, used)
 
     def _guide_released(self) -> None:
         self.session.end_merge()
@@ -353,7 +355,7 @@ class MainWindow(QMainWindow):
         self.stretch_window.show_frame(
             piece.pixels,
             piece.guides,
-            self.session.steps.frame,
+            as_used(self.session.steps.frame),
             smooth=not self.session.spec.pixel_art,
             opening=piece.opening,
             fill=self.session.partner,
@@ -710,6 +712,7 @@ class MainWindow(QMainWindow):
         """
         ids: dict[str, list[str]] = {}
         assets, frames, details, cut = [], {}, {}, []
+        typed: dict[str, str] = {}
         try:
             for image_name, pieces, steps in jobs:
                 record = self._record_for(image_name)
@@ -721,6 +724,7 @@ class MainWindow(QMainWindow):
                     raise ProjectError(f"Every cell of {image_name} is empty.")
                 ids[image_name] = [asset_id for asset_id, _ in made]
                 assets += made
+                typed.update(dict.fromkeys(ids[image_name], record.asset_name))
                 frames.update(piece_frames(base, pieces, steps.frame))
                 cut += [str(piece.number) for piece in pieces if piece.is_cut]
                 for asset_id in ids[image_name]:
@@ -735,7 +739,9 @@ class MainWindow(QMainWindow):
             if (existing or cut) and not self._may_save(list(ids), existing, cut):
                 return []
             asset_type = self._record_for(jobs[0][0]).asset_type
-            export_assets(self.project, asset_type, assets, frames, details=details)
+            export_assets(
+                self.project, asset_type, assets, frames, details=details, names=typed
+            )
             update_package(self.project)
         except ProjectError as error:
             QMessageBox.warning(self, "Couldn't save the asset", str(error))

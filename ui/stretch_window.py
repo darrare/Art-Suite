@@ -20,7 +20,10 @@ from PySide6.QtWidgets import (
 )
 
 from core.frame import (
+    BOTH,
     CLEAR,
+    TALL,
+    WIDE,
     FrameSettings,
     Guides,
     smallest_size,
@@ -32,6 +35,7 @@ from core.ui_kit import bar_fill, draw_bar
 from ui.canvas import array_to_pixmap, checkerboard
 
 SMALLEST = "Smallest"
+MOST = 8192
 
 
 class _FrameView(QWidget):
@@ -123,7 +127,7 @@ class StretchWindow(QDialog):
         sizes = QHBoxLayout()
         self.width_box, self.height_box = QSpinBox(), QSpinBox()
         for label, box in (("Width", self.width_box), ("Height", self.height_box)):
-            box.setRange(1, 8192)
+            box.setRange(1, MOST)
             box.setSuffix(" px")
             box.setKeyboardTracking(False)  # wait until a number is typed in full
             box.valueChanged.connect(self._size_typed)
@@ -166,16 +170,28 @@ class StretchWindow(QDialog):
         self._bar_row.setVisible(opening is not None)
         view.rgba, view.guides, view.settings = rgba, guides, settings
         view.smooth = smooth
-        width, height = smallest_size(guides)
-        self._hint.setText(
-            "Drag this window's edges, or type a size.\n"
-            f"Smallest possible in the game: {width} x {height} px"
-        )
-        for box, least in ((self.width_box, width), (self.height_box, height)):
+        width, height = least = self._smallest()
+        locked = {WIDE: self.height_box, TALL: self.width_box}.get(settings.stretches)
+        text = f"Smallest possible in the game: {width} x {height} px"
+        if locked is not None:
+            side = "height" if locked is self.height_box else "width"
+            text += f". Its {side} stays the same."
+        self._hint.setText(f"Drag this window's edges, or type a size.\n{text}")
+        for box, value in zip((self.width_box, self.height_box), least, strict=True):
             box.blockSignals(True)
-            box.setMinimum(least)
+            box.setRange(value, value if box is locked else MOST)
+            box.setEnabled(box is not locked)
             box.blockSignals(False)
+        self.presets["Wide"].setEnabled(settings.stretches != TALL)
+        self.presets["Tall"].setEnabled(settings.stretches != WIDE)
+        self.presets["Square"].setEnabled(settings.stretches == BOTH)
         self._draw(*view.frame_size)
+
+    def _smallest(self) -> tuple[int, int]:
+        height, width = self.view.rgba.shape[:2]
+        return smallest_size(
+            self.view.guides, self.view.settings.stretches, (width, height)
+        )
 
     def use_preset(self, name: str) -> None:
         """Test one of the ready-made sizes."""
@@ -183,7 +199,7 @@ class StretchWindow(QDialog):
             return
         height, width = self.view.rgba.shape[:2]
         if name == SMALLEST:
-            self.set_frame_size(*smallest_size(self.view.guides))
+            self.set_frame_size(*self._smallest())
         else:
             self.set_frame_size(*trial_sizes(width, height)[name])
 

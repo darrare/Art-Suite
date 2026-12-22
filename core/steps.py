@@ -16,12 +16,14 @@ from core.frame import (
     BUTTON_LAYOUT,
     CENTRES,
     CLEAR,
+    DIRECTIONS,
     FILL_LAYOUT,
     FRAME_LAYOUT,
     MAX_ANGLE,
     SIDE_MODES,
     FrameSettings,
     Guides,
+    as_used,
     for_another,
     guess_angle,
     prepare_frame,
@@ -236,12 +238,14 @@ def piece_frames(
     asset_id: str, pieces: list[Piece], settings: FrameSettings
 ) -> dict[str, FrameData]:
     """What the game needs to stretch each frame, by the IDs of ``piece_ids``."""
+    settings = as_used(settings)
     return {
         _piece_id(asset_id, piece, len(pieces)): FrameData(
             Margins(*piece.guides),
             settings.horizontal,
             settings.vertical,
             draw_center=settings.centre != CLEAR,
+            stretches=settings.stretches,
         )
         for piece in pieces
         if piece.guides is not None
@@ -497,6 +501,9 @@ def _frame(saved: dict[str, Any]) -> FrameSettings:
     centre = saved.get("centre", defaults.centre)
     if {horizontal, vertical} - set(SIDE_MODES) or centre not in CENTRES:
         raise ValueError("unknown frame setting")
+    stretches = saved.get("stretches", defaults.stretches)
+    if stretches not in DIRECTIONS:
+        raise ValueError("unknown frame setting")
     colour = saved.get("centre_colour")
     if colour is not None:
         try:
@@ -513,6 +520,7 @@ def _frame(saved: dict[str, Any]) -> FrameSettings:
         centre=centre,
         centre_colour=colour,
         fill_inset=inset,
+        stretches=stretches,
     )
 
 

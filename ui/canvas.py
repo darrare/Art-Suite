@@ -113,6 +113,7 @@ class Canvas(QGraphicsView):
         self._picking = False
         self._cells: list[CellMark] = []
         self._guides: Guides | None = None
+        self._guides_used = (0, 1, 2, 3)  # a 3-slice frame only has two
         self._held_guide: int | None = None  # index into ``_guides``
         self._pan_button: Qt.MouseButton | None = None
         self._pan_from = QPoint()
@@ -168,11 +169,13 @@ class Canvas(QGraphicsView):
         self._cells = cells
         self.viewport().update()
 
-    def set_guides(self, guides: Guides | None) -> None:
-        """Draw the four draggable lines of a frame, or none."""
+    def set_guides(
+        self, guides: Guides | None, used: tuple[int, ...] = (0, 1, 2, 3)
+    ) -> None:
+        """Draw a frame's draggable lines, or none. ``used`` picks some by position."""
         if self._held_guide is not None and guides is not None:
             return  # an older result mustn't pull the line out of the user's hand
-        self._guides = guides
+        self._guides, self._guides_used = guides, used
         self._held_guide = None
         self._update_cursor()
         self.viewport().update()
@@ -190,8 +193,9 @@ class Canvas(QGraphicsView):
         if self._guides is None or not self.has_image():
             return None
         point = (position.x(), position.y())
-        gaps = [abs(line - point[i % 2]) for i, line in enumerate(self._guide_lines())]
-        nearest = gaps.index(min(gaps))
+        lines = self._guide_lines()
+        gaps = {i: abs(lines[i] - point[i % 2]) for i in self._guides_used}
+        nearest = min(gaps, key=gaps.get)
         return nearest if gaps[nearest] <= GUIDE_REACH else None
 
     def _drag_guide(self, position: QPointF) -> None:
@@ -447,8 +451,9 @@ class Canvas(QGraphicsView):
         painter.save()
         painter.resetTransform()
         area = self.viewport().rect()
-        for index, line in enumerate(self._guide_lines()):
-            at = round(line)
+        lines = self._guide_lines()
+        for index in self._guides_used:
+            at = round(lines[index])
             ends = (
                 (at, area.top(), at, area.bottom())
                 if index % 2 == 0

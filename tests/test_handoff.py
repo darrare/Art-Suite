@@ -18,7 +18,6 @@ from core.export import (
 )
 from core.handoff import (
     GAME_FOLDER,
-    NO_DESCRIPTION,
     package_files,
     plan_send,
     publish_zip,
@@ -66,7 +65,7 @@ def test_instructions_cover_every_asset(project: Project) -> None:
     for asset_id in load_manifest(project)["assets"]:
         assert f"| `{asset_id}` |" in text
     assert "| `icon_ore_02` | Copper \\| ore chunk | 64x64 |" in text
-    assert f"| `icon_ore_01` | {NO_DESCRIPTION} |" in text
+    assert "| `icon_ore_01` | ore 01 |" in text
     assert "21, 22, 23, 24 | repeat | repeat to fit | 44x46 | empty |" in text
     assert "icon_ore_02.png" in text  # described assets are used as examples
     prompts = read(project, "PROMPTS.md")
@@ -115,7 +114,7 @@ def test_descriptions_survive_saving_again(project: Project) -> None:
     export_asset(project, "icon", "icon_ore_01", picture())
     assert load_manifest(project)["assets"]["icon_ore_01"]["description"] == "Gold ore"
     set_description(project, "icon_ore_01", " ")
-    assert "description" not in load_manifest(project)["assets"]["icon_ore_01"]
+    assert load_manifest(project)["assets"]["icon_ore_01"]["description"] == "ore 01"
     with pytest.raises(ProjectError):
         set_description(project, "icon_nothing", "x")
 
@@ -211,3 +210,45 @@ def test_buttons_and_bars_are_explained(project: Project) -> None:
     assert "content_margin_top = 8.0" in style
     prompts = read(project, "PROMPTS.md")
     assert "health bar scene" in prompts and "`ui_button_play`" in prompts
+
+
+def test_the_typed_name_describes_an_asset_until_the_user_does(
+    project: Project,
+) -> None:
+    def save(name: str) -> str:
+        about = {"ui_button_big_play": {"set": "ui_button_big_play"}}
+        export_assets(
+            project,
+            "button",
+            [("ui_button_big_play", picture(90, 30))],
+            details=about,
+            names={"ui_button_big_play": name},
+        )
+        return load_manifest(project)["assets"]["ui_button_big_play"]["description"]
+
+    assert save("big_play") == "big play"
+    assert save("Big Play") == "Big Play"
+    set_description(project, "ui_button_big_play", "starts the game")
+    assert save("Big Play") == "starts the game"
+
+
+def test_a_3_slice_is_said_to_keep_its_height(project: Project) -> None:
+    ribbon = picture(200, 60)
+    data = FrameData(Margins(40, 0, 40, 0), stretches="wide")
+    others = [i for i in load_manifest(project)["assets"] if i.startswith("ui_frame")]
+    remove_assets(project, others, lambda path: path.unlink() is None)
+    export_asset(project, "frame", "ui_frame_ribbon", ribbon, data)
+    update_package(project)
+    text = read(project, "ASSETS.md")
+    assert "| stretch | never | 80x60, **height fixed** |" in text
+    assert "Vector2(480, 60)" in text and "SIZE_SHRINK_CENTER" in text
+    entry = load_manifest(project)["assets"]["ui_frame_ribbon"]
+    assert entry["frame"]["stretches"] == "wide"
+    assert not entry["frame"]["center_is_empty"]
+
+
+def test_a_menu_is_never_made_from_a_3_slice(project: Project) -> None:
+    ribbon = FrameData(Margins(40, 0, 40, 0), stretches="wide")
+    export_asset(project, "frame", "ui_frame_a_ribbon", picture(200, 60), ribbon)
+    update_package(project)
+    assert "ui_frame_a_ribbon" not in read(project, "PROMPTS.md")

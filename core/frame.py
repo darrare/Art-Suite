@@ -1,7 +1,10 @@
-"""Straightening frames and preparing them to stretch (9-slice).
+"""Straightening frames and preparing them to stretch (9-slice and 3-slice).
 
 A 9-slice frame is cut by four guides into corners, sides and a middle. The game
 never resizes the corners. It stretches or repeats the sides and the middle.
+
+A 3-slice frame only grows in one direction, so it has two ends and a middle. To
+Godot it is a 9-slice whose other two margins are 0.
 """
 
 from __future__ import annotations
@@ -20,6 +23,8 @@ SIDE_MODES = (STRETCH, TILE, TILE_FIT)
 KEEP, PLAIN, CLEAR = "keep", "plain", "clear"
 CENTRES = (KEEP, PLAIN, CLEAR)
 FRAME_LAYOUT, BUTTON_LAYOUT, FILL_LAYOUT = "frame", "button", "fill"
+BOTH, WIDE, TALL = "both", "wide", "tall"  # the ways a frame may grow
+DIRECTIONS = (BOTH, WIDE, TALL)
 MAX_ANGLE = 10.0
 Guides = tuple[int, int, int, int]  # left, top, right, bottom margins in pixels
 
@@ -41,6 +46,7 @@ class FrameSettings:
         clean: make the sides stretch or repeat without smears or seams.
         centre: ``keep`` the middle, make it one ``plain`` colour, or ``clear`` it.
         centre_colour: the plain colour as ``#RRGGBB``, or None to match the frame.
+        stretches: ``both`` ways (9-slice), or only ``wide`` or ``tall`` (3-slice).
         fill_inset: frames of bars only. How far in the fill starts from the sides
             and from the top and bottom, as fractions. None measures it.
     """
@@ -54,11 +60,34 @@ class FrameSettings:
     centre: str = KEEP
     centre_colour: str | None = None
     fill_inset: tuple[float, float] | None = None
+    stretches: str = BOTH
 
 
 def for_another(settings: FrameSettings) -> FrameSettings:
     """The settings worth reusing on a different frame."""
     return replace(settings, angle=None, guides=None, fill_inset=None)
+
+
+def as_used(settings: FrameSettings) -> FrameSettings:
+    """The settings without those that a 3-slice frame ignores.
+
+    Its middle runs from edge to edge, so it can't be cleared or filled on its own.
+    """
+    if settings.stretches == WIDE:
+        return replace(settings, vertical=STRETCH, centre=KEEP)
+    if settings.stretches == TALL:
+        return replace(settings, horizontal=STRETCH, centre=KEEP)
+    return settings
+
+
+def _only_ends(guides: Guides, stretches: str) -> Guides:
+    """Drop the guides that a 3-slice frame doesn't have."""
+    left, top, right, bottom = guides
+    if stretches == WIDE:
+        return left, 0, right, 0
+    if stretches == TALL:
+        return 0, top, 0, bottom
+    return guides
 
 
 def guides_to_fractions(
@@ -159,7 +188,9 @@ def turn(rgba: np.ndarray, angle: float, hard_edges: bool) -> np.ndarray:
 # --- Guides ---
 
 
-def guess_guides(rgba: np.ndarray, horizontal: str, vertical: str) -> Guides:
+def guess_guides(
+    rgba: np.ndarray, horizontal: str, vertical: str, stretches: str = BOTH
+) -> Guides:
     """Place the guides just past the corners of a finished frame.
 
     A repeating side also gets guides at two places that look alike, so that its
@@ -169,6 +200,14 @@ def guess_guides(rgba: np.ndarray, horizontal: str, vertical: str) -> Guides:
     planes = _multiplied(rgba)
     left, right = _plain_stretch(planes)
     top, bottom = _plain_stretch(planes.transpose(1, 0, 2))
+    if stretches == WIDE:
+        if horizontal != STRETCH:
+            left, right = _matching_ends(planes, left, right)
+        return clamp_guides((left, 0, right, 0), width, height)
+    if stretches == TALL:
+        if vertical != STRETCH:
+            top, bottom = _matching_ends(planes.transpose(1, 0, 2), top, bottom)
+        return clamp_guides((0, top, 0, bottom), width, height)
     if horizontal != STRETCH:
         rails = np.concatenate([planes[:top], planes[height - bottom :]])
         left, right = _matching_ends(rails, left, right)
@@ -244,6 +283,7 @@ def prepare_frame(
     empty space around their inner edges. ``hard_edges`` avoids mixing colours, for
     pixel art.
     """
+    settings = as_used(settings)
     height, width = rgba.shape[:2]
     if settings.guides is None and layout != FRAME_LAYOUT:
         # A filled face has no clear corners to find. Going by the size alone also
@@ -252,7 +292,9 @@ def prepare_frame(
         above = corner if layout == BUTTON_LAYOUT else 0
         guides = clamp_guides((corner, above, corner, above), width, height)
     elif settings.guides is None:
-        guides = guess_guides(rgba, settings.horizontal, settings.vertical)
+        guides = guess_guides(
+            rgba, settings.horizontal, settings.vertical, settings.stretches
+        )
     else:
         left, top, right, bottom = settings.guides
         guides = clamp_guides(
@@ -265,8 +307,22 @@ def prepare_frame(
             width,
             height,
         )
+    guides = _only_ends(guides, settings.stretches)
     left, top, right, bottom = guides
     result = rgba.copy()
+    if settings.stretches != BOTH:
+        if settings.clean and settings.stretches == WIDE:
+            everything = slice(0, height)
+            _clean_side(
+                result, everything, left, width - right, settings.horizontal, hard_edges
+            )
+        elif settings.clean:
+            everything = slice(0, width)
+            sideways = result.transpose(1, 0, 2)
+            _clean_side(
+                sideways, everything, top, height - bottom, settings.vertical, hard_edges
+            )
+        return result, guides
     across, down = slice(left, width - right), slice(top, height - bottom)
     if settings.clean:
         for rows in (slice(0, top), slice(height - bottom, height)):
@@ -377,10 +433,20 @@ def trial_sizes(width: int, height: int) -> dict[str, tuple[int, int]]:
     }
 
 
-def smallest_size(guides: Guides) -> tuple[int, int]:
-    """The smallest a game can draw a frame: its corners side by side."""
+def smallest_size(
+    guides: Guides, stretches: str = BOTH, picture: tuple[int, int] = (1, 1)
+) -> tuple[int, int]:
+    """The smallest a game can draw a frame: its corners side by side.
+
+    A 3-slice frame keeps the size of its ``picture`` in the other direction.
+    """
     left, top, right, bottom = guides
-    return max(left + right, 1), max(top + bottom, 1)
+    width, height = max(left + right, 1), max(top + bottom, 1)
+    if stretches == WIDE:
+        height = picture[1]
+    elif stretches == TALL:
+        width = picture[0]
+    return width, height
 
 
 def stretch_frame(

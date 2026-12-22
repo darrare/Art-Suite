@@ -11,13 +11,16 @@ Manifest layout, version 1 (``output/ui_manifest.json``)::
           "file": "assets/ui_frame_wood.png",
           "width": 256,
           "height": 256,
-          "description": "Oak menu border",   # only if the user wrote one
+          "description": "Oak menu border",   # the asset's name, until the user
+                                           # writes something better
           "stylebox": "assets/ui_frame_wood.tres",   # frames with "frame" only
           "frame": {                       # frames with 9-slice margins only
             "margins": {"left", "top", "right", "bottom"},   # exported pixels
             "horizontal": "stretch",       # or "tile" or "tile_fit"
             "vertical": "stretch",
             "draw_center": true,
+            "stretches": "both",           # 9-slice, or "wide" or "tall" for a
+                                           # 3-slice that only grows that way
             "center_is_empty": false       # whether the game shows through
           },
           "tile": {"seamless": true},      # tiles made seamless only
@@ -79,6 +82,7 @@ class FrameData:
     horizontal: str = "stretch"
     vertical: str = "stretch"
     draw_center: bool = True
+    stretches: str = "both"
 
 
 @dataclass(frozen=True)
@@ -133,6 +137,28 @@ def make_asset_id(asset_type: str, name: str) -> str:
     if len(asset_id) > MAX_ID_LENGTH:
         raise ProjectError("That name is too long. Please shorten it.")
     return asset_id
+
+
+def default_description(asset_id: str, entry: dict[str, Any], name: str = "") -> str:
+    """What to say an asset shows until the user describes it: its name.
+
+    ``name`` is the name as typed. Without it, the name comes from the ID. Assets
+    from a sheet also get their number.
+    """
+    own = entry.get("set", asset_id).removeprefix(
+        ASSET_PREFIXES.get(entry.get("type", ""), "")
+    )
+    plain, typed = own.replace("_", " "), " ".join(name.replace("_", " ").split())
+    start = _snake_case(typed)
+    if start and own.startswith(start):
+        return typed + own[len(start) :].replace("_", " ")
+    return plain
+
+
+def is_only_numbered(asset_id: str, description: str) -> bool:
+    """Whether a description just repeats the name and number of a sheet's cell."""
+    same = asset_id.endswith("_" + _snake_case(description))
+    return same and re.search(r"_\d{2,}$", asset_id) is not None
 
 
 def load_manifest(project: Project) -> dict[str, Any]:
@@ -226,7 +252,9 @@ def list_output(project: Project) -> list[OutputItem]:
                     padded = kind in STRETCHABLE and _has_empty_edges(picture)
             except (OSError, ValueError, SyntaxError):
                 pass  # unreadable counts as missing
-        text = entry.get("description", "") if entry else ""
+        text = ""
+        if entry is not None:
+            text = entry.get("description") or default_description(asset_id, entry)
         items.append(
             OutputItem(asset_id, path, kind, size, entry is not None, text, padded)
         )
@@ -289,11 +317,15 @@ def export_assets(
     frames: dict[str, FrameData] | None = None,
     tile: TileData | None = None,
     details: dict[str, dict[str, Any]] | None = None,
+    names: dict[str, str] | None = None,
 ) -> list[Path]:
     """Save several assets of one type together.
 
     ``frames`` says how assets stretch, by ID, and ``details`` holds any other
-    facts for their manifest entries. Nothing is replaced until every new file has been written successfully.
+    facts for their manifest entries. ``names`` holds the names as the user typed
+    them, which describe the assets until the user does.
+
+    Nothing is replaced until every new file has been written successfully.
 
     Raises:
         ProjectError: if an ID is invalid or used twice, or the files can't be
@@ -315,13 +347,17 @@ def export_assets(
             "width": rgba.shape[1],
             "height": rgba.shape[0],
         }
-        if description:
-            entries[asset_id]["description"] = description
         if frames and asset_id in frames:
             entries[asset_id]["frame"] = asdict(frames[asset_id])
         if tile is not None:
             entries[asset_id]["tile"] = asdict(tile)
-        entries[asset_id].update((details or {}).get(asset_id, {}))
+        entry = entries[asset_id]
+        entry.update((details or {}).get(asset_id, {}))
+        name = default_description(asset_id, entry, (names or {}).get(asset_id, ""))
+        # The same words with other capitals are the name as typed before.
+        if not description or _snake_case(description) == _snake_case(name):
+            description = name
+        entry["description"] = description
     manifest["assets"] = dict(sorted(entries.items()))
     manifest["project"] = project_info(project)
 

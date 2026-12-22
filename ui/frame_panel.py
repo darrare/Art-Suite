@@ -23,14 +23,17 @@ from PySide6.QtWidgets import (
 )
 
 from core.frame import (
+    BOTH,
     CLEAR,
     FILL_LAYOUT,
     KEEP,
     MAX_ANGLE,
     PLAIN,
     STRETCH,
+    TALL,
     TILE,
     TILE_FIT,
+    WIDE,
     FrameSettings,
     Guides,
     clamp_guides,
@@ -40,6 +43,12 @@ from core.project import Size
 from core.resize import OutputSpec
 
 SIDE_LABELS = (("Stretch", STRETCH), ("Repeat", TILE), ("Repeat to fit", TILE_FIT))
+DIRECTION_LABELS = (
+    ("Both ways (9-slice)", BOTH),
+    ("Sideways only (3-slice)", WIDE),
+    ("Up and down only (3-slice)", TALL),
+)
+GUIDES_USED = {BOTH: (0, 1, 2, 3), WIDE: (0, 2), TALL: (1, 3)}  # of left, top, ...
 CENTRE_LABELS = (
     ("Keep as drawn", KEEP),
     ("One plain colour", PLAIN),
@@ -106,7 +115,7 @@ class FramePanel(QScrollArea):
         form.addRow("Turn", self.angle)
         tools.addLayout(form)
 
-        self.enabled_box = QCheckBox("Can stretch to any size")
+        self.enabled_box = QCheckBox("Can be stretched")
         self.enabled_box.setToolTip(
             "Lets the game resize the frame without changing its corners."
         )
@@ -117,15 +126,28 @@ class FramePanel(QScrollArea):
         tools.addWidget(self._options)
         options = QVBoxLayout(self._options)
         options.setContentsMargins(0, 0, 0, 0)
+        direction_form = QFormLayout()
+        self.direction = QComboBox()
+        for label, value in DIRECTION_LABELS:
+            self.direction.addItem(label, value)
+        self.direction.setToolTip(
+            "Both ways suits most frames and buttons. Sideways only suits ribbons, "
+            "banners and buttons with ornate ends: the ends keep their shape, and the "
+            "height never changes. Up and down only suits pillars and side strips."
+        )
+        self.direction.currentIndexChanged.connect(self._direction_edited)
+        direction_form.addRow("Stretches", self.direction)
+        options.addLayout(direction_form)
         self.auto_guides = QCheckBox("Place guides automatically")
         self.auto_guides.setToolTip(
-            "The guides mark off the corners. Drag them in the main view to move "
+            "The guides mark off the corners or ends. Drag them in the main view to move "
             "them yourself."
         )
         self.auto_guides.toggled.connect(self._auto_guides_edited)
         options.addWidget(self.auto_guides)
         grid = QGridLayout()
         self.margins: list[QSpinBox] = []
+        self._margin_labels: list[QLabel] = []
         for index, name in enumerate(("Left", "Top", "Right", "Bottom")):
             box = QSpinBox()
             box.setRange(0, 4096)
@@ -134,11 +156,12 @@ class FramePanel(QScrollArea):
             box.valueChanged.connect(self._margins_edited)
             self.margins.append(box)
             row, column = divmod(index, 2)
-            grid.addWidget(QLabel(name), row, column * 2)
+            self._margin_labels.append(QLabel(name))
+            grid.addWidget(self._margin_labels[-1], row, column * 2)
             grid.addWidget(box, row, column * 2 + 1)
         options.addLayout(grid)
 
-        side_form = QFormLayout()
+        self._side_form = side_form = QFormLayout()
         self.horizontal = self._choice(SIDE_LABELS, SIDE_TIP, "horizontal")
         self.vertical = self._choice(SIDE_LABELS, SIDE_TIP, "vertical")
         self.centre = self._choice(
@@ -231,6 +254,20 @@ class FramePanel(QScrollArea):
             box.setEnabled(settings.fill_inset is not None)
         for box in (self.horizontal, self.vertical):
             box.setEnabled(spec.layout != FILL_LAYOUT)  # Godot only stretches fills
+        self.direction.setCurrentIndex(self.direction.findData(settings.stretches))
+        self.direction.setEnabled(spec.layout != FILL_LAYOUT)
+        # Bars fill from left to right, so an up and down one wouldn't work.
+        tall = self.direction.model().item(self.direction.findData(TALL))
+        tall.setEnabled(not spec.has_opening)
+        used = GUIDES_USED[settings.stretches]
+        for index, box in enumerate(self.margins):
+            box.setVisible(index in used)
+            self._margin_labels[index].setVisible(index in used)
+        both = settings.stretches == BOTH
+        self._side_form.setRowVisible(self.horizontal, settings.stretches != TALL)
+        self._side_form.setRowVisible(self.vertical, settings.stretches != WIDE)
+        self._side_form.setRowVisible(self.centre, both)
+        self._side_form.setRowVisible(self.centre_colour, both)
         self.enabled_box.setChecked(settings.enabled)
         self._options.setEnabled(settings.enabled)
         self.auto_angle.setChecked(settings.angle is None)
@@ -279,8 +316,26 @@ class FramePanel(QScrollArea):
 
     def move_guides(self, guides: Guides) -> None:
         """Use guides dragged by hand, as one undoable change per drag."""
-        guides = clamp_guides(guides, *self._size)
-        self._change("guides", guides=guides_to_fractions(guides, *self._size))
+        self._change("guides", guides=self._fractions(guides))
+
+    def _fractions(self, guides: Guides) -> tuple[float, float, float, float]:
+        """Guides as settings, keeping those that a 3-slice frame isn't using."""
+        wanted = list(guides_to_fractions(clamp_guides(guides, *self._size), *self._size))
+        if self._settings.guides is not None:
+            for index in range(4):
+                if index not in GUIDES_USED[self._settings.stretches]:
+                    wanted[index] = self._settings.guides[index]
+        return tuple(wanted)
+
+    def _direction_edited(self) -> None:
+        if self._showing:
+            return
+        stretches, guides = self.direction.currentData(), self._settings.guides
+        if guides is not None:
+            used = GUIDES_USED[stretches]
+            if any(guides[i] + guides[(i + 2) % 4] == 0 for i in used):
+                guides = None  # it never had these guides, so place them again
+        self._change(stretches=stretches, guides=guides)
 
     def _change(self, key: str = "", **values: object) -> None:
         if not self._showing:
@@ -300,7 +355,7 @@ class FramePanel(QScrollArea):
         if on or self._guides is None:
             self._change(guides=None)
         else:
-            self._change(guides=guides_to_fractions(self._guides, *self._size))
+            self._change(guides=self._fractions(self._guides))
 
     def _auto_inset_edited(self, on: bool) -> None:
         if on or self._opening is None:

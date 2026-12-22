@@ -54,7 +54,7 @@ def test_steps_survive_save_and_load(project: Project) -> None:
             touched=True,
         ),
         "hover.png": ImageRecord(
-            Steps(frame=FrameSettings(fill_inset=(0.1, 0.25))),
+            Steps(frame=FrameSettings(fill_inset=(0.1, 0.25), stretches="wide")),
             "button",
             "play",
             part="hover",

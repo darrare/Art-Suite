@@ -206,7 +206,9 @@ Try by hand:
 - **Bar:** a frame and a fill, saved separately, so one frame can serve several bars. The frame records where its fill goes
 - Type, name and part are read from file names such as `btn_primary_hover` or `bar_health_fill`, and can be changed in the Save tab
 - Stretchable art is never enlarged to reach the default size, because that only blurs it
-- Manifest additions: `set`, `part` and, for bar frames, `fill_area`
+- **3-slice:** frames, buttons and bar frames can stretch both ways, only sideways, or only up and down (not bars, which fill from left to right). `ASSETS.md` says to keep the other size fixed
+- An asset's description starts as the name typed in the Save tab
+- Manifest additions: `set`, `part`, `frame.stretches` and, for bar frames, `fill_area`
 
 Try by hand:
 - Save a button and test it in the stretch test

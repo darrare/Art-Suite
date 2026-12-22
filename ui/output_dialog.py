@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.export import OutputItem, list_output, remove_assets
+from core.export import OutputItem, is_only_numbered, list_output, remove_assets
 from core.handoff import (
     GAME_FOLDER,
     MAX_DESCRIPTION,
@@ -130,7 +130,7 @@ class OutputDialog(QDialog):
         self.description.setMaxLength(MAX_DESCRIPTION)
         self.description.setToolTip(
             "Tells your game's Claude what this picture is, such as: emerald ore "
-            "chunk. Press Enter to save it and move to the next one."
+            "chunk. It starts as the asset's name. Press Enter to save it and move to the next one."
         )
         self.description.returnPressed.connect(self._next_description)
         about.addWidget(self.description)
@@ -216,7 +216,10 @@ class OutputDialog(QDialog):
             self.items.item(i).data(ITEM_ROLE) for i in range(self.items.count())
         ]
         odd = sum(bool(describe_problem(self._project, entry)) for entry in entries)
-        plain = sum(entry.is_listed and not entry.description for entry in entries)
+        plain = sum(
+            entry.is_listed and is_only_numbered(entry.asset_id, entry.description)
+            for entry in entries
+        )
         if not entries:
             text = "Nothing has been saved yet."
         else:
@@ -226,8 +229,9 @@ class OutputDialog(QDialog):
                 text += f" {odd} marked ⚠ look{'s' if odd == 1 else ''} unusual."
             if plain:
                 text += (
-                    f" {plain} without a description. Click one and say what it "
-                    "shows, so your game's Claude picks the right picture."
+                    f" {plain} from sheets only {'has' if plain == 1 else 'have'} a "
+                    "number. Click one and say what it shows, so your game's Claude "
+                    "picks the right picture."
                 )
         self._summary.setText(text)
         self.select_odd.setEnabled(odd > 0)
@@ -284,10 +288,11 @@ class OutputDialog(QDialog):
         if text == entry.description:
             return
         try:
-            set_description(self._project, entry.asset_id, text)
+            text = set_description(self._project, entry.asset_id, text)
         except ProjectError as error:
             QMessageBox.warning(self, "Couldn't save the description", str(error))
             return
+        self.description.setText(text)  # emptying it brings back the name
         self._label(item, replace(entry, description=text))
         self._summarise()
 
