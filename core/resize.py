@@ -12,12 +12,14 @@ from PIL import Image
 from core.background import hex_to_rgb
 from core.frame import FRAME_LAYOUT
 from core.outline import OutlineSettings, add_outline
+from core.pixels import Grid, find_grid
 
 Size = tuple[int, int]
 
 VISIBLE_ALPHA = 8  # fainter than this counts as empty when trimming
 SAMPLES = 6  # each pixel-art block is judged from up to this many samples a side
 SIMILAR = 40.0  # RGB distance within which samples count as the same colour
+PIXEL_COLOURS = 24  # for pixel art made from a painting, unless told otherwise
 
 
 @dataclass(frozen=True)
@@ -30,11 +32,13 @@ class ResizeSettings:
         trim: cut off empty space first.
         margin: empty pixels to leave on every side of the output.
         align: ``centre`` or ``bottom``.
-        block: pixel art only. Source pixels per output pixel, or 0 to fit.
+        block: pixel art only. Source pixels per output pixel, or 0 to use the
+            pixels that the image was drawn with, or fit if it has none.
         shift_x: pixel art only. Moves the grid, in hundredths of a block.
         shift_y: as ``shift_x``, downwards.
         sharpen: 0-100.
         colour_limit: pixel art only. Most colours, or 0 for the project's rule.
+        pixels: make this pixel art, in a project that otherwise isn't.
     """
 
     enabled: bool = False
@@ -47,6 +51,7 @@ class ResizeSettings:
     shift_y: int = 0
     sharpen: int = 0
     colour_limit: int = 0
+    pixels: bool = False
 
 
 @dataclass(frozen=True)
@@ -77,36 +82,77 @@ def output_size(settings: ResizeSettings, spec: OutputSpec, source: Size) -> Siz
     return settings.size or spec.size
 
 
+def is_pixel_art(settings: ResizeSettings, spec: OutputSpec) -> bool:
+    """Whether the finished asset has only hard edges and few colours."""
+    return spec.pixel_art or (settings.enabled and settings.pixels)
+
+
+def drawn_grid(
+    rgba: np.ndarray, settings: ResizeSettings, spec: OutputSpec
+) -> Grid | None:
+    """The pixels that an image was drawn with, if it is to become pixel art."""
+    if not (settings.enabled and is_pixel_art(settings, spec)) or settings.block:
+        return None
+    box = content_box(rgba)
+    if box is None:
+        return None
+    left, top, right, bottom = box
+    return find_grid(rgba[top:bottom, left:right])
+
+
 def finish_asset(
     rgba: np.ndarray,
     settings: ResizeSettings,
     spec: OutputSpec,
     outline: OutlineSettings = OutlineSettings(),
     fit: Fit | None = None,
+    grid: Grid | None = None,
 ) -> np.ndarray:
     """Trim, resize, sharpen, outline and limit colours, in that order.
 
-    ``fit`` replaces trimming, for images that must match others.
+    ``fit`` replaces trimming, for images that must match others. ``grid`` is from
+    ``drawn_grid``, and is kept exactly if it fits in the asset.
     """
-    result = rgba
+    result, pixel = rgba, is_pixel_art(settings, spec)
+    snapped, painted = None, pixel and not spec.pixel_art
     # Shrink the subject a little so that its outline fits inside the asset.
     settings = replace(settings, margin=settings.margin + outline.width)
     if settings.enabled:
         size = settings.size or spec.size
-        if spec.pixel_art:
+        if grid is not None and fit is None:
+            snapped = _keep_pixels(rgba, settings, size, spec.is_frame, grid)
+        if snapped is not None:
+            result, painted = snapped, False
+        elif spec.pixel_art or (pixel and settings.block):
             result = _resize_pixel_art(rgba, settings, size, spec.is_frame, fit)
+            painted = False
         else:
             result = _resize_smooth(rgba, settings, size, spec.is_frame, fit)
-    result = sharpen(result, settings.sharpen)
-    result = add_outline(result, outline, hard_edges=spec.pixel_art)
-    if settings.enabled and spec.pixel_art:
+    if snapped is None:  # nothing was lost, so there is nothing to bring back
+        result = sharpen(result, settings.sharpen)
+    result = add_outline(result, outline, hard_edges=pixel and not painted)
+    if painted:
+        # Finishing the painting first keeps its shapes smoother than shrinking it
+        # square by square does.
+        result = _harden(result)
+    if settings.enabled and pixel:
         limit = settings.colour_limit or spec.max_colours
+        if not spec.pixel_art:
+            limit = limit or PIXEL_COLOURS
         if settings.colour_limit == 0 and spec.colours:
             result = use_palette(result, spec.colours)
         elif limit:
             result = limit_colours(result, limit)
     return result.copy() if result is rgba else result
 
+
+def _harden(rgba: np.ndarray) -> np.ndarray:
+    """Make every pixel fully solid or clear."""
+    result = rgba.copy()
+    solid = rgba[..., 3] >= 128
+    result[solid, 3] = 255
+    result[~solid] = 0
+    return result
 
 
 def sharpen(rgba: np.ndarray, strength: int) -> np.ndarray:
@@ -260,15 +306,63 @@ def _resize_pixel_art(
     columns = min(max(math.ceil((right - start_x) / block - 1e-6), 1), room_x)
     rows = min(max(math.ceil((bottom - start_y) / block - 1e-6), 1), room_y)
 
-    count = min(SAMPLES, max(math.ceil(block), 1))
+    across = start_x + np.arange(columns + 1) * block
+    down = start_y + np.arange(rows + 1) * block
+    return _place(_sample(rgba, across, down), size, margin, settings.align, tight)
+
+
+def _keep_pixels(
+    rgba: np.ndarray, settings: ResizeSettings, size: Size, tight: bool, grid: Grid
+) -> np.ndarray | None:
+    """Turn each square of a drawn grid into one pixel, or None if they don't fit.
+
+    Small art is enlarged by whole multiples, so that its pixels stay equal.
+    """
+    left, top, right, bottom = content_box(rgba)
+    room_x, room_y, margin = _room(size, settings.margin)
+    columns, rows = grid.size
+    times = min(room_x // columns, room_y // rows)
+    if times < 1:
+        return None
+    if tight and settings.size is None:
+        times = 1  # the game stretches it, so don't enlarge it
+    if not settings.trim:
+        # Leave the same share of the asset empty as in the image.
+        height, width = rgba.shape[:2]
+        whole_x = width * columns / (right - left)
+        whole_y = height * rows / (bottom - top)
+        most = round(min(room_x / whole_x, room_y / whole_y), 1)
+        times = min(times, max(int(most), 1))
+    solid = rgba[top:bottom, left:right, 3] >= 128
+    fills = (columns * times, rows * times) == (room_x, room_y)
+    if not tight and not fills and solid.all():
+        return None  # a full picture, such as a tile, has to reach the asset's edges
+    part = _sample(rgba, left + np.array(grid.across), top + np.array(grid.down))
+    part = part.repeat(times, axis=0).repeat(times, axis=1)
+    if tight or settings.trim:
+        return _place(part, size, margin, settings.align, tight)
+    canvas = np.zeros((size[1], size[0], 4), np.uint8)
+    middle_x = (left + right) / 2 / width * room_x + margin
+    middle_y = (top + bottom) / 2 / height * room_y + margin
+    high, wide = part.shape[:2]
+    x = min(max(round(middle_x - wide / 2), margin), margin + room_x - wide)
+    y = min(max(round(middle_y - high / 2), margin), margin + room_y - high)
+    canvas[y : y + high, x : x + wide] = part
+    return canvas
+
+
+def _sample(rgba: np.ndarray, across: np.ndarray, down: np.ndarray) -> np.ndarray:
+    """One pixel for each block between the given edges."""
+    widths, heights = np.diff(across), np.diff(down)
+    count = min(SAMPLES, max(math.ceil(np.median(widths)), 1))
     # Stay off the block's rim, where Gemini's blurry pixels mix together.
     within = 0.1 + 0.8 * (np.arange(count) + 0.5) / count
-    xs = np.floor(start_x + (np.arange(columns)[:, None] + within) * block).astype(int)
-    ys = np.floor(start_y + (np.arange(rows)[:, None] + within) * block).astype(int)
-    result = np.zeros((rows, columns, 4), np.uint8)
-    for row in range(rows):
+    xs = np.floor(across[:-1, None] + within * widths[:, None]).astype(int)
+    ys = np.floor(down[:-1, None] + within * heights[:, None]).astype(int)
+    result = np.zeros((len(heights), len(widths), 4), np.uint8)
+    for row in range(len(heights)):
         result[row] = _typical_colours(rgba, xs, ys[row])
-    return _place(result, size, margin, settings.align, tight)
+    return result
 
 
 def _typical_colours(rgba: np.ndarray, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:

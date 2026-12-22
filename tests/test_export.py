@@ -77,6 +77,7 @@ def test_manifest_describes_the_asset(project: Project) -> None:
         "file": "assets/icon_a.png",
         "width": 7,
         "height": 5,
+            "filter": "linear",
         "description": "a",
     }
 

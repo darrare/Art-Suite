@@ -31,6 +31,7 @@ from core.background import BackgroundSettings, suggest_colours
 from core.export import (
     asset_exists,
     export_assets,
+    filter_name,
     make_asset_id,
     remove_assets,
     suggest_name,
@@ -53,7 +54,7 @@ from core.project import (
     save_project,
 )
 from core.prompts import BACKGROUND_COLOURS
-from core.resize import OutputSpec, ResizeSettings, output_size
+from core.resize import OutputSpec, ResizeSettings, is_pixel_art, output_size
 from core.sheet import Piece, SheetSettings, cell_boxes, guess_grid
 from core.steps import (
     ImageRecord,
@@ -356,7 +357,7 @@ class MainWindow(QMainWindow):
             piece.pixels,
             piece.guides,
             as_used(self.session.steps.frame),
-            smooth=not self.session.spec.pixel_art,
+            smooth=not is_pixel_art(self.session.steps.resize, self.session.spec),
             opening=piece.opening,
             fill=self.session.partner,
         )
@@ -445,6 +446,7 @@ class MainWindow(QMainWindow):
         self._show_pixels()
         self.true_size.show_asset(self.session.result)
         self.sheet_panel.show_pieces(self.session.pieces)
+        self.resize_panel.show_drawn(self.session.pieces)
         self._show_cells()
         self._show_frame()
         self._show_guides()
@@ -727,9 +729,12 @@ class MainWindow(QMainWindow):
                 typed.update(dict.fromkeys(ids[image_name], record.asset_name))
                 frames.update(piece_frames(base, pieces, steps.frame))
                 cut += [str(piece.number) for piece in pieces if piece.is_cut]
+                spec = output_spec(self.project, record.asset_type, record.part)
+                needs = filter_name(is_pixel_art(steps.resize, spec))
                 for asset_id in ids[image_name]:
+                    details[asset_id] = {"filter": needs}
                     if record.part:
-                        details[asset_id] = {"set": element, "part": record.part}
+                        details[asset_id] |= {"set": element, "part": record.part}
                 if len(pieces) == 1 and pieces[0].opening is not None:
                     sides = ("left", "top", "right", "bottom")
                     area = dict(zip(sides, pieces[0].opening, strict=True))

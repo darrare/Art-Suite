@@ -90,6 +90,11 @@ def test_texture_filter_follows_the_art_style(project: Project) -> None:
     update_package(project)
     assert "must be **Linear**" in read(project, "ASSETS.md")
     project.art_style = ArtStyle.PIXEL
+    update_package(project)  # what is already saved is still painted
+    assert "must be **Linear**" in read(project, "ASSETS.md")
+    for asset_id in load_manifest(project)["assets"]:
+        kind = "frame" if "frame" in asset_id else "icon"
+        export_asset(project, kind, asset_id, picture())
     update_package(project)
     assert "default_texture_filter=0" in read(project, "ASSETS.md")
     assert load_manifest(project)["project"]["art_style"] == "pixel"
@@ -252,3 +257,52 @@ def test_a_menu_is_never_made_from_a_3_slice(project: Project) -> None:
     export_asset(project, "frame", "ui_frame_a_ribbon", picture(200, 60), ribbon)
     update_package(project)
     assert "ui_frame_a_ribbon" not in read(project, "PROMPTS.md")
+
+
+def test_pixel_art_among_painted_assets_gets_its_own_filter(project: Project) -> None:
+    update_package(project)
+    assert "NEAREST" not in read(project, "ASSETS.md")
+    crisp = {"icon_gem": {"filter": "nearest"}, "ui_button_go": {"filter": "nearest"}}
+    export_assets(project, "icon", [("icon_gem", picture())], details=crisp)
+    margins = FrameData(Margins(9, 9, 9, 9))
+    export_assets(
+        project,
+        "button",
+        [("ui_button_go", picture())],
+        {"ui_button_go": margins},
+        details=crisp,
+    )
+    update_package(project)
+    text = read(project, "ASSETS.md")
+    assert "painted, smooth, and some pixel art" in text
+    assert "must be **Linear**" in text
+    assert "look blurry with that" in text and "`icon_gem`, `ui_button_go`" in text
+    assert (
+        "button.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST\nbutton.add" in text
+    )
+    assert "icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST" in text
+    assert "panel.texture_filter" not in text  # the frame is painted
+    entries = load_manifest(project)["assets"]
+    assert entries["icon_ore_01"]["filter"] == "linear"
+    assert entries["icon_gem"]["filter"] == "nearest"
+
+
+def test_all_pixel_art_in_a_painted_project_uses_one_setting(tmp_path: Path) -> None:
+    made = create_project(tmp_path, "Crisp", PRESETS[-1])
+    crisp = {"icon_gem": {"filter": "nearest"}}
+    export_assets(made, "icon", [("icon_gem", picture())], details=crisp)
+    update_package(made)
+    text = read(made, "ASSETS.md")
+    assert "must be **Nearest**" in text and "Exceptions" not in text
+    assert "Art style: pixel art\n" in text
+
+
+def test_assets_saved_before_filters_follow_the_project(project: Project) -> None:
+    path = project.output_folder / "ui_manifest.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for entry in data["assets"].values():
+        del entry["filter"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    update_package(project)
+    entries = load_manifest(project)["assets"].values()
+    assert {entry["filter"] for entry in entries} == {"linear"}

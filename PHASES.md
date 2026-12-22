@@ -15,6 +15,7 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 | 7. 9-slice frames | Done |
 | 8. Handoff package | Built, needs a try with a fresh Claude |
 | 8b. Buttons and bars | Built, needs a try with real bar art |
+| 8c. Pixel art checkbox | Built, needs a try with real Gemini pixel art |
 | 9. Seamless tiles | Not started |
 
 ## Decisions that span phases
@@ -30,7 +31,7 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 5. Resize
 6. Sharpen
 7. Coloured border
-8. Palette (pixel art), last so that sharpening can't introduce stray colours
+8. Pixel art: hard edges, then the palette. Last, so that the border is included and sharpening can't introduce stray colours
 
 Tile seam blending (phase 9) runs before the final palette step for the same reason.
 
@@ -214,6 +215,19 @@ Try by hand:
 Try by hand:
 - Save a button and test it in the stretch test
 - Make a bar frame and a fill in Gemini with the new prompts, and move the "How full" slider in the stretch test
+
+## Phase 8c: Pixel art checkbox
+
+**Built.** "Make it pixel art" in the Resize tab works in any project, for each image. On a sheet it applies to every cell. It is either on or off: one pixel of the asset is always one pixel of the art.
+
+- **Painted images:** resized, sharpened and given their border as usual, then made crisp with hard edges and at most 24 colours. Finishing the painting first looks clearly better than shrinking it square by square
+- **Images Gemini drew as pixel art:** their uneven, drifting squares are found and each becomes one true pixel (`core/pixels.py`, based on an idea from Sprite Fusion Pixel Snapper, MIT). This is automatic, and also applies in pixel art projects. The panel says what size it was drawn at, and warns if that doesn't fit
+- Pictures of a matched set, such as a button's states, don't use the drawn squares, because each might be measured differently and they would no longer line up
+- Manifest addition: `filter`, `nearest` or `linear`, for every asset. `ASSETS.md` lists the assets that need a different filter from the rest
+
+Try by hand:
+- Tick the box on a painted icon that has a border, and compare it at in-game size
+- Ask Gemini for one or two pixel art icons, and check that the size the panel reports looks right
 
 ## Phase 9: Seamless tiles
 

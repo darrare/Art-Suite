@@ -23,7 +23,8 @@ from PySide6.QtWidgets import (
 
 from core.outline import MAX_WIDTH, OutlineSettings
 from core.project import ASSET_TYPES
-from core.resize import OutputSpec, ResizeSettings
+from core.resize import OutputSpec, ResizeSettings, is_pixel_art
+from core.sheet import Piece
 from ui.background_panel import LabelledSlider
 from ui.export_panel import TYPE_LABELS
 from ui.project_dialog import SizeEdit
@@ -125,59 +126,12 @@ class ResizePanel(QScrollArea):
         )
         self._form.addRow("Position", self.align)
 
-        self._pixel_options = QWidget()
-        options.addWidget(self._pixel_options)
-        pixel = QVBoxLayout(self._pixel_options)
-        pixel.setContentsMargins(0, 0, 0, 0)
-        pixel_form = QFormLayout()
-        pixel.addLayout(pixel_form)
-        self.colour_limit = QSpinBox()
-        self.colour_limit.setRange(0, 256)
-        self.colour_limit.setSpecialValueText("Project setting")
-        self.colour_limit.setToolTip(
-            "Fewer colours look cleaner and more retro. The lowest setting follows "
-            "the project's colour rules."
-        )
-        self.colour_limit.valueChanged.connect(
-            lambda v: self._change("colour_limit", colour_limit=v)
-        )
-        pixel_form.addRow("Most colours", self.colour_limit)
-        self.block = QDoubleSpinBox()
-        self.block.setRange(0, 256)
-        self.block.setSingleStep(0.5)
-        self.block.setDecimals(2)
-        self.block.setSpecialValueText("Fit to size")
-        self.block.setToolTip(
-            "How many pixels of the original make one square of its pixel art. Zoom "
-            "in on the original to measure one. Squares too small to fit the size "
-            "above are enlarged until they do."
-        )
-        self.block.valueChanged.connect(lambda v: self._change("block", block=v))
-        pixel_form.addRow("Square size", self.block)
-        self.shift_x = LabelledSlider(
-            "Move grid across",
-            "Lines the grid up with the drawn squares. Try it if outlines look "
-            "broken or uneven.",
-        )
-        self.shift_y = LabelledSlider("Move grid down", self.shift_x.toolTip())
-        pixel.addWidget(self.shift_x)
-        pixel.addWidget(self.shift_y)
-
         self.sharpen = LabelledSlider(
             "Sharpen",
             "Brings back detail lost by shrinking. Around 35 suits painted art. Too "
             "much looks harsh.",
         )
         layout.addWidget(self.sharpen)
-        for key, slider in (
-            ("shift_x", self.shift_x),
-            ("shift_y", self.shift_y),
-            ("sharpen", self.sharpen),
-        ):
-            slider.value_changed.connect(
-                lambda value, name=key: self._change(name, **{name: value})
-            )
-            slider.released.connect(self.drag_ended)
 
         outline_form = QFormLayout()
         self.outline_width = QSpinBox()
@@ -198,6 +152,66 @@ class ResizePanel(QScrollArea):
         outline_form.addRow("Border colour", self.outline_colour)
         layout.addLayout(outline_form)
 
+        self.pixels = QCheckBox("Make it pixel art")
+        self.pixels.setToolTip(
+            "Gives the finished image, border included, hard edges and few colours. "
+            "If Gemini drew it as pixel art, its uneven squares become true pixels."
+        )
+        self.pixels.toggled.connect(lambda on: self._change(pixels=on))
+        layout.addWidget(self.pixels)
+        self._drawn_hint = QLabel()
+        self._drawn_hint.setWordWrap(True)
+        layout.addWidget(self._drawn_hint)
+        self._pixel_options = QWidget()
+        self._pixel_options.setObjectName("pixel_options")
+        layout.addWidget(self._pixel_options)
+        pixel = QVBoxLayout(self._pixel_options)
+        pixel.setContentsMargins(0, 0, 0, 0)
+        pixel_form = QFormLayout()
+        pixel.addLayout(pixel_form)
+        self.colour_limit = QSpinBox()
+        self.colour_limit.setRange(0, 256)
+        self.colour_limit.setSpecialValueText("Automatic")
+        self.colour_limit.setToolTip(
+            "Fewer colours look cleaner and more retro. Automatic follows the "
+            "project's colour rules, or uses 24 if it has none."
+        )
+        self.colour_limit.valueChanged.connect(
+            lambda v: self._change("colour_limit", colour_limit=v)
+        )
+        pixel_form.addRow("Most colours", self.colour_limit)
+        self.block = QDoubleSpinBox()
+        self.block.setRange(0, 256)
+        self.block.setSingleStep(0.5)
+        self.block.setDecimals(2)
+        self.block.setSpecialValueText("Automatic")
+        self.block.setToolTip(
+            "How many pixels of the original become one pixel of the asset. Automatic "
+            "keeps the pixels that Gemini drew, if it finds them. If it gets them "
+            "wrong, zoom in on the original, measure one square and enter that. "
+            "Enter 1 to ignore them."
+        )
+        self.block.valueChanged.connect(lambda v: self._change("block", block=v))
+        pixel_form.addRow("Square size", self.block)
+        self.shift_x = LabelledSlider(
+            "Move grid across",
+            "Lines the grid up with the drawn squares. Try it if outlines look "
+            "broken or uneven.",
+        )
+        self.shift_y = LabelledSlider("Move grid down", self.shift_x.toolTip())
+        pixel.addWidget(self.shift_x)
+        pixel.addWidget(self.shift_y)
+
+        for key, slider in (
+            ("shift_x", self.shift_x),
+            ("shift_y", self.shift_y),
+            ("sharpen", self.sharpen),
+        ):
+            slider.value_changed.connect(
+                lambda value, name=key: self._change(name, **{name: value})
+            )
+            slider.released.connect(self.drag_ended)
+
         reset = QPushButton("Reset")
         reset.setToolTip("Go back to this tool's starting settings. Ctrl+Z undoes it.")
         reset.clicked.connect(self.reset_requested)
@@ -214,6 +228,7 @@ class ResizePanel(QScrollArea):
         self.setMinimumWidth(content.minimumSizeHint().width() + scroll_bar)
         self.show_outline(self._outline)
         self.show_sheet_hint(False)
+        self.show_drawn([])
         self.set_active(False)
 
     def set_active(self, active: bool) -> None:
@@ -223,6 +238,27 @@ class ResizePanel(QScrollArea):
     def show_sheet_hint(self, visible: bool) -> None:
         """Warn that a whole sheet is about to become one asset."""
         self._sheet_hint.setVisible(visible)
+
+    def show_drawn(self, pieces: list[Piece]) -> None:
+        """Say whether the image turned out to be drawn as pixel art."""
+        sizes = [piece.drawn for piece in pieces if piece.drawn is not None]
+        self._drawn_hint.setVisible(bool(sizes))
+        if not sizes:
+            return
+        widest, tallest = max(w for w, _ in sizes), max(h for _, h in sizes)
+        if len(pieces) == 1:
+            text = f"Gemini drew this as {widest} x {tallest} pixels."
+        else:
+            text = f"Gemini drew {len(sizes)} of these as pixel art, up to {widest} x "
+            text += f"{tallest} pixels."
+        room = self._settings.size or self._spec.size
+        taken = 2 * (self._settings.margin + self._outline.width)
+        if widest > room[0] - taken or tallest > room[1] - taken:
+            text += (
+                f" That is too many for {room[0]} x {room[1]}, so some detail is lost. "
+                "Ask Gemini for fewer, larger pixels, or use a bigger size."
+            )
+        self._drawn_hint.setText(text)
 
     def show_outline(self, outline: OutlineSettings) -> None:
         """Display the border settings, such as after an undo."""
@@ -267,7 +303,14 @@ class ResizePanel(QScrollArea):
         self.trim.setChecked(settings.trim)
         self.margin.setValue(settings.margin)
         self.align.setCurrentIndex(self.align.findData(settings.align))
-        self._pixel_options.setVisible(spec.pixel_art)
+        # A pixel art project makes everything pixel art, so there is no choice.
+        self.pixels.setVisible(not spec.pixel_art)
+        self.pixels.setEnabled(settings.enabled)
+        self.pixels.setChecked(settings.pixels)
+        self._pixel_options.setVisible(is_pixel_art(settings, spec))
+        self._pixel_options.setEnabled(settings.enabled)
+        for slider in (self.shift_x, self.shift_y):  # only an even grid can be moved
+            slider.setVisible(spec.pixel_art or settings.block > 0)
         self.colour_limit.setValue(settings.colour_limit)
         self.block.setValue(settings.block)
         self.shift_x.set_value(settings.shift_x)

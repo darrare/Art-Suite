@@ -11,6 +11,7 @@ Manifest layout, version 1 (``output/ui_manifest.json``)::
           "file": "assets/ui_frame_wood.png",
           "width": 256,
           "height": 256,
+          "filter": "linear",              # or "nearest", which pixel art needs
           "description": "Oak menu border",   # the asset's name, until the user
                                            # writes something better
           "stylebox": "assets/ui_frame_wood.tres",   # frames with "frame" only
@@ -207,6 +208,11 @@ def save_manifest(project: Project, manifest: dict[str, Any]) -> None:
         ) from error
 
 
+def filter_name(pixel_art: bool) -> str:
+    """The texture filter that Godot needs, as the manifest records it."""
+    return "nearest" if pixel_art else "linear"
+
+
 def project_info(project: Project) -> dict[str, Any]:
     """The project's settings as the manifest records them."""
     return {
@@ -346,6 +352,7 @@ def export_assets(
             "file": f"assets/{asset_id}.png",
             "width": rgba.shape[1],
             "height": rgba.shape[0],
+            "filter": filter_name(project.is_pixel_art),  # unless in ``details``
         }
         if frames and asset_id in frames:
             entries[asset_id]["frame"] = asdict(frames[asset_id])

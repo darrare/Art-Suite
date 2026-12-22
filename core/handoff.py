@@ -22,6 +22,7 @@ from core.export import (
     MANIFEST_FILE,
     asset_path,
     default_description,
+    filter_name,
     load_manifest,
     project_info,
     save_manifest,
@@ -36,6 +37,11 @@ NO_DESCRIPTION = "*(no description, look at the picture)*"
 MAX_DESCRIPTION = 200
 _STRETCH_NUMBERS = {TILE: 1, TILE_FIT: 2}  # Godot's names for these; stretch is 0
 _STATES = ("normal", "hover", "pressed", "disabled")
+_STYLES = {True: "pixel art", False: "painted, smooth"}
+_FILTERS = {
+    True: "CanvasItem.TEXTURE_FILTER_NEAREST",
+    False: "CanvasItem.TEXTURE_FILTER_LINEAR",
+}
 _SIDE_WORDS = {TILE: "repeat", TILE_FIT: "repeat to fit"}
 Entries = dict[str, dict[str, Any]]
 
@@ -57,6 +63,8 @@ def update_package(project: Project) -> None:
     for asset_id, entry in entries.items():
         if not entry.get("description"):
             entry["description"] = default_description(asset_id, entry)
+        # Saved before single images could be pixel art, so it follows the project.
+        entry.setdefault("filter", filter_name(project.is_pixel_art))
         if "frame" in entry:
             entry["frame"]["center_is_empty"] = _center_is_empty(
                 asset_path(project, asset_id), entry
@@ -199,7 +207,9 @@ def stylebox_text(asset_id: str, entry: dict[str, Any]) -> str:
 def assets_text(manifest: dict[str, Any]) -> str:
     """Instructions for using the assets, for a reader who has only the package."""
     info, entries = manifest["project"], manifest["assets"]
-    pixel = info["art_style"] == "pixel"
+    styles = {_is_pixel(entry) for entry in entries.values()}
+    pixel = styles.pop() if len(styles) == 1 else info["art_style"] == "pixel"
+    others = [i for i, entry in entries.items() if _is_pixel(entry) != pixel]
     width, height = info["game_resolution"]
     parts = [
         f"# {info['name']}: 2D art for Godot 4.8",
@@ -219,18 +229,24 @@ def assets_text(manifest: dict[str, Any]) -> str:
         "Do this again whenever the art is updated.\n"
         "3. Check the settings below.",
         "## Style and settings",
-        f"- Art style: {'pixel art' if pixel else 'painted, smooth'}\n"
+        f"- Art style: {_STYLES[pixel]}"
+        + (f", and some {_STYLES[not pixel]}" if others else "")
+        + "\n"
         f"- Base unit: {info['base_unit']} pixels. Lay things out in multiples of it.\n"
         f"- Made for a {width}x{height} game, where one picture pixel covers one "
         "screen pixel. If the game's viewport is a different size, tell the owner "
         "instead of changing it.",
         _filter_text(pixel),
+        *_other_filter_text(others, pixel),
         "## Rules",
         "- Use the pictures exactly as they are. Don't recolour, crop or redraw them.\n"
         "- Show them at their own size. "
         + (
             "If they must be larger, use whole multiples only (2x, 3x).\n"
-            if pixel
+            if pixel and not others
+            else "If pixel art must be larger, use whole multiples only (2x, 3x). "
+            "Enlarging painted art makes it blurry.\n"
+            if others
             else "Enlarging makes them blurry.\n"
         )
         + "- If you need art that isn't here, or another size, ask the owner to "
@@ -263,6 +279,32 @@ def _filter_text(pixel: bool) -> str:
         "`texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST` on each node that shows "
         "this art. Keep positions on whole pixels."
     )
+
+
+def _is_pixel(entry: dict[str, Any]) -> bool:
+    return entry["filter"] == "nearest"
+
+
+def _other_filter_text(others: list[str], pixel: bool) -> list[str]:
+    """How to show the assets that need the other texture filter, if any."""
+    if not others:
+        return []
+    names = ", ".join(f"`{asset_id}`" for asset_id in others)
+    look = "blurry" if not pixel else "rough"
+    return [
+        f"**Exceptions.** These are {_STYLES[not pixel]}, and look {look} with that "
+        f"setting: {names}. On each node that shows one, set `texture_filter = "
+        f"{_FILTERS[not pixel]}`. The samples below include this where it applies. A "
+        "node's children use its filter too, so on a child that shows the other kind "
+        f"of art, set `{_FILTERS[pixel]}`. The manifest gives every asset's `filter`."
+    ]
+
+
+def _filter_line(node: str, entry: dict[str, Any], pixel: bool) -> str:
+    """The extra line of sample code for an asset that needs the other filter."""
+    if _is_pixel(entry) == pixel:
+        return ""
+    return f"\n{node}.texture_filter = {_FILTERS[not pixel]}"
 
 
 def _cell(entry: dict[str, Any]) -> str:
@@ -299,13 +341,14 @@ def _both_ways(entries: Entries) -> Entries:
 
 def _icons(entries: Entries, pixel: bool) -> list[str]:
     _, entry = _example(entries)
+    extra = _filter_line("icon", entry, pixel)
     return [
         "## Icons",
         "For inventory slots, skills and buttons. Show one with a `TextureRect`, or "
         "set it as a `Button`'s `icon`.",
         f"""```gdscript
 var icon := TextureRect.new()
-icon.texture = load("{GAME_PATH}/{entry['file']}")
+icon.texture = load("{GAME_PATH}/{entry['file']}"){extra}
 icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 icon.custom_minimum_size = Vector2({entry['width']}, {entry['height']})
 add_child(icon)
@@ -318,6 +361,7 @@ add_child(icon)
 
 def _tiles(entries: Entries, pixel: bool) -> list[str]:
     _, entry = _example(entries)
+    extra = _filter_line("ground", entry, pixel)
     return [
         "## Tiles",
         "Surfaces such as ground and walls. For a map, add the picture to a `TileSet` "
@@ -325,7 +369,7 @@ def _tiles(entries: Entries, pixel: bool) -> list[str]:
         "use a `TileMapLayer`. To fill one area, use a `TextureRect`:",
         f"""```gdscript
 var ground := TextureRect.new()
-ground.texture = load("{GAME_PATH}/{entry['file']}")
+ground.texture = load("{GAME_PATH}/{entry['file']}"){extra}
 ground.stretch_mode = TextureRect.STRETCH_TILE
 ground.size = Vector2({entry['width'] * 4}, {entry['height'] * 4})
 add_child(ground)
@@ -353,6 +397,8 @@ def _frames(entries: Entries, pixel: bool) -> list[str]:
         _, entry = _example(_both_ways(stretchy) or stretchy)
         frame = entry["frame"]
         margins = frame["margins"]
+        for_panel = _filter_line("panel", entry, pixel)
+        for_frame = _filter_line("frame", entry, pixel)
         size = _sample_size(entry, 480, max(320, _least(entry)[1] * 2))
         parts += [
             "Borders for menus, panels and buttons that can be **any size**, unless the "
@@ -363,7 +409,7 @@ def _frames(entries: Entries, pixel: bool) -> list[str]:
             "style. Its children are kept clear of the corners automatically:",
             f"""```gdscript
 var panel := PanelContainer.new()
-panel.add_theme_stylebox_override("panel", load("{GAME_PATH}/{entry['stylebox']}"))
+panel.add_theme_stylebox_override("panel", load("{GAME_PATH}/{entry['stylebox']}")){for_panel}
 panel.custom_minimum_size = Vector2({size[0]}, {size[1]})
 add_child(panel)
 ```""",
@@ -374,7 +420,7 @@ add_child(panel)
             "table:",
             f"""```gdscript
 var frame := NinePatchRect.new()
-frame.texture = load("{GAME_PATH}/{entry['file']}")
+frame.texture = load("{GAME_PATH}/{entry['file']}"){for_frame}
 frame.patch_margin_left = {margins['left']}
 frame.patch_margin_top = {margins['top']}
 frame.patch_margin_right = {margins['right']}
@@ -433,6 +479,7 @@ def _buttons(entries: Entries, pixel: bool) -> list[str]:
     ]
     if parts:
         first = next(iter(parts.values()))
+        extra = _filter_line("button", first, pixel)
         size = _sample_size(first, 200, 48)
         styles = "\n".join(
             f'button.add_theme_stylebox_override("{part or "normal"}", '
@@ -444,7 +491,7 @@ def _buttons(entries: Entries, pixel: bool) -> list[str]:
         text += [
             f"""```gdscript
 var button := Button.new()
-button.text = "Play"
+button.text = "Play"{extra}
 {styles}
 button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 button.custom_minimum_size = Vector2({size[0]}, {size[1]})
@@ -495,7 +542,7 @@ def _bars(entries: Entries, pixel: bool) -> list[str]:
         frame_id, frame = _example(ready)
         same_set = [i for i, e in fills.items() if e["set"] == frame["set"]]
         fill = fills[(same_set or list(fills))[0]] if fills else None
-        text += [_bar_code(frame, fill)]
+        text += [_bar_code(frame, fill, pixel)]
         text.append(
             "- Change `fill.value` to fill the bar, from 0 to 100.\n"
             "- The four `offset` values are the frame's fill area from the table. They "
@@ -528,7 +575,9 @@ def _bars(entries: Entries, pixel: bool) -> list[str]:
     return text
 
 
-def _bar_code(frame: dict[str, Any], fill: dict[str, Any] | None) -> str:
+def _bar_code(
+    frame: dict[str, Any], fill: dict[str, Any] | None, pixel: bool
+) -> str:
     """Sample code for a bar, with its layers in the right order."""
     area, edge = frame["fill_area"], frame["frame"]
     margins = edge["margins"]
@@ -547,6 +596,7 @@ def _bar_code(frame: dict[str, Any], fill: dict[str, Any] | None) -> str:
             "var fill := TextureProgressBar.new()",
             f'fill.texture_progress = load("{GAME_PATH}/{fill["file"]}")',
             "fill.nine_patch_stretch = true",
+            *filter(None, [_filter_line("fill", fill, pixel).strip()]),
         ]
         if "frame" in fill:
             inner += [
@@ -566,6 +616,7 @@ def _bar_code(frame: dict[str, Any], fill: dict[str, Any] | None) -> str:
         "",
         "var frame := NinePatchRect.new()",
         f'frame.texture = load("{GAME_PATH}/{frame["file"]}")',
+        *filter(None, [_filter_line("frame", frame, pixel).strip()]),
         *(f"frame.patch_margin_{side} = {value}" for side, value in margins.items()),
         f"frame.axis_stretch_horizontal = {_mode_constant(edge['horizontal'])}",
         f"frame.axis_stretch_vertical = {_mode_constant(edge['vertical'])}",
@@ -607,13 +658,14 @@ def _frame_row(asset_id: str, entry: dict[str, Any]) -> str:
 
 def _sprites(entries: Entries, pixel: bool) -> list[str]:
     _, entry = _example(entries)
+    extra = _filter_line("sprite", entry, pixel)
     return [
         "## Sprites",
         "Characters and objects in the world. Each is a single still picture, not an "
         "animation. Show one with a `Sprite2D`:",
         f"""```gdscript
 var sprite := Sprite2D.new()
-sprite.texture = load("{GAME_PATH}/{entry['file']}")
+sprite.texture = load("{GAME_PATH}/{entry['file']}"){extra}
 sprite.position = Vector2({entry['width'] * 2}, {entry['height'] * 2})
 add_child(sprite)
 ```""",

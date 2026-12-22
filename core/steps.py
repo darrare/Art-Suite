@@ -39,7 +39,14 @@ from core.project import (
     ProjectError,
     parse_colours,
 )
-from core.resize import Fit, OutputSpec, ResizeSettings, finish_asset
+from core.resize import (
+    Fit,
+    OutputSpec,
+    ResizeSettings,
+    drawn_grid,
+    finish_asset,
+    is_pixel_art,
+)
 from core.sheet import MAX_CELLS, Piece, SheetSettings, split_sheet
 from core.ui_kit import FILL, FRAME, KINDS, default_opening, find_opening, match_parts
 
@@ -206,16 +213,23 @@ def _finish_piece(
             angle = guess_angle(pixels)
         pixels = turn(pixels, angle, spec.pixel_art)
     fit = shared.fit if shared else None
-    pixels = finish_asset(pixels, steps.resize, spec, steps.outline, fit)
+    # Each picture of a set may show other edges, so their grids wouldn't match.
+    grid = drawn_grid(pixels, steps.resize, spec) if fit is None else None
+    pixels = finish_asset(pixels, steps.resize, spec, steps.outline, fit, grid)
     if spec.has_opening:
         opening = _opening(pixels, steps.frame)
     if spec.is_frame and steps.frame.enabled:
         # Last, because the game's margins count pixels of the finished image.
         pixels, guides = prepare_frame(
-            pixels, steps.frame, spec.pixel_art, spec.layout
+            pixels, steps.frame, is_pixel_art(steps.resize, spec), spec.layout
         )
     return replace(
-        piece, pixels=pixels, angle=angle, guides=guides, opening=opening
+        piece,
+        pixels=pixels,
+        angle=angle,
+        guides=guides,
+        opening=opening,
+        drawn=grid.size if grid else None,
     )
 
 
@@ -578,6 +592,7 @@ def _resize(saved: dict[str, Any]) -> ResizeSettings:
         shift_y=_number(saved, "shift_y", 0, 100),
         sharpen=_number(saved, "sharpen", 0, 100),
         colour_limit=_number(saved, "colour_limit", 0, 256),
+        pixels=bool(saved.get("pixels", False)),
     )
 
 
