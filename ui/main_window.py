@@ -422,6 +422,7 @@ class MainWindow(QMainWindow):
             )
             if touched and is_matched(record.asset_type):
                 self._share_settings()
+        self.image_strip.mark(*self._image_marks())
 
     def _record(self) -> ImageRecord:
         """What is remembered about the open image, or a fresh start."""
@@ -716,9 +717,8 @@ class MainWindow(QMainWindow):
         try:
             for image_name, pieces, steps in jobs:
                 record = self._record_for(image_name)
-                base = element = make_asset_id(record.asset_type, record.asset_name)
-                if record.part:
-                    base += f"_{record.part}"
+                element = make_asset_id(record.asset_type, record.asset_name)
+                base = record.asset_id()
                 made = piece_ids(base, pieces)
                 if not made:
                     raise ProjectError(f"Every cell of {image_name} is empty.")
@@ -758,6 +758,7 @@ class MainWindow(QMainWindow):
                 self._record_for(name),
                 steps=steps,
                 exported_ids=tuple(ids[name]),
+                saved_steps=steps,
                 touched=True,
             )
         self._save_soon()
@@ -1120,13 +1121,17 @@ class MainWindow(QMainWindow):
         """Bring the image strip up to date with the project's input folder."""
         if self.project is None:
             return
-        self.image_strip.show_images(list_images(self.project.input_folder))
-        exported = {
-            name: record.exported_ids
-            for name, record in self._work.images.items()
-            if record.exported_ids
-        }
-        self.image_strip.mark(self._image_name, exported)
+        paths = list_images(self.project.input_folder)
+        self.image_strip.show_images(paths, *self._image_marks())
+
+    def _image_marks(
+        self,
+    ) -> tuple[str | None, dict[str, tuple[str, ...]], frozenset[str]]:
+        """The open image, what each was saved as, and which changed since."""
+        records = self._work.images.items()
+        exported = {n: r.exported_ids for n, r in records if r.exported_ids}
+        changed = frozenset(n for n, r in records if r.changed_since_saving())
+        return self._image_name, exported, changed
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)

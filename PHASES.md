@@ -207,6 +207,7 @@ Try by hand:
 - Type, name and part are read from file names such as `btn_primary_hover` or `bar_health_fill`, and can be changed in the Save tab
 - Stretchable art is never enlarged to reach the default size, because that only blurs it
 - **3-slice:** frames, buttons and bar frames can stretch both ways, only sideways, or only up and down (not bars, which fill from left to right). `ASSETS.md` says to keep the other size fixed
+- **Project images** lists images under To do and Done. Done ones whose settings, type, part or name changed after saving are marked
 - An asset's description starts as the name typed in the Save tab
 - Manifest additions: `set`, `part`, `frame.stretches` and, for bar frames, `fill_area`
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ from typing import Any
 import numpy as np
 
 from core.background import BackgroundSettings, remove_background
-from core.export import FrameData, Margins
+from core.export import FrameData, Margins, make_asset_id
 from core.frame import (
     BUTTON_LAYOUT,
     CENTRES,
@@ -67,6 +68,28 @@ class ImageRecord:
     exported_ids: tuple[str, ...] = ()  # the assets last saved from this image
     touched: bool = False  # False while it only has automatic starting steps
     part: str = ""  # such as "hover", for types made of several pictures
+    saved_steps: Steps | None = None  # the steps those assets were saved with
+
+    def asset_id(self) -> str:
+        """The ID this image is saved under. Cells of a sheet add their number.
+
+        Raises:
+            ProjectError: if the name can't be used.
+        """
+        element = make_asset_id(self.asset_type, self.asset_name)
+        return f"{element}_{self.part}" if self.part else element
+
+    def changed_since_saving(self) -> bool:
+        """Whether saving again would give the game something different."""
+        if not self.exported_ids:
+            return False
+        if self.saved_steps not in (None, self.steps):
+            return True
+        try:
+            wanted = re.escape(self.asset_id())
+        except ProjectError:
+            return True
+        return not all(re.fullmatch(rf"{wanted}(_\d+)?", i) for i in self.exported_ids)
 
 
 @dataclass
@@ -356,6 +379,11 @@ def save_work(project: Project, work: Work) -> None:
                     "part": record.part,
                     "exported_ids": list(record.exported_ids),
                 },
+                **(
+                    {"saved_steps": asdict(record.saved_steps)}
+                    if record.saved_steps is not None
+                    else {}
+                ),
             }
             for name, record in sorted(work.images.items())
         },
@@ -425,13 +453,17 @@ def _record(saved: dict[str, Any]) -> ImageRecord:
     exported = asset.get("exported_ids", [])
     if asset.get("exported_id"):  # written before sheets could be split
         exported = [asset["exported_id"]]
+    steps, as_saved = _steps(saved), None
+    if exported:  # without a note of the steps, assume nothing changed since
+        as_saved = _steps(saved["saved_steps"]) if "saved_steps" in saved else steps
     return ImageRecord(
-        steps=_steps(saved),
+        steps=steps,
         asset_type=asset_type,
         asset_name=str(asset.get("name", "")),
         part=part,
         exported_ids=tuple(str(asset_id) for asset_id in exported),
         touched=bool(saved.get("touched", True)),
+        saved_steps=as_saved,
     )
 
 

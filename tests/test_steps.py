@@ -1,5 +1,6 @@
 """Tests for saved steps and undo."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -52,6 +53,7 @@ def test_steps_survive_save_and_load(project: Project) -> None:
             "Gold ring",
             ("sprite_gold_ring_01", "sprite_gold_ring_02"),
             touched=True,
+            saved_steps=Steps(resize=ResizeSettings(True, sharpen=5)),
         ),
         "hover.png": ImageRecord(
             Steps(frame=FrameSettings(fill_inset=(0.1, 0.25), stretches="wide")),
@@ -97,6 +99,7 @@ def test_images_saved_before_resizing_existed_stay_full_size(
     record = load_work(project).images["a.png"]
     assert not record.steps.resize.enabled and not record.steps.sheet.enabled
     assert record.exported_ids == ("icon_a",)
+    assert not record.changed_since_saving()  # nobody knows, so assume not
 
 
 def test_spec_follows_the_project(project: Project) -> None:
@@ -162,3 +165,34 @@ def test_usual_settings_are_learned_from_older_projects(project: Project) -> Non
     work = load_work(project)
     assert list(work.usual) == ["icon"] and work.usual["icon"].resize.sharpen == 50
     assert work.images["a.png"].touched
+
+
+def test_changes_after_saving_are_noticed(project: Project) -> None:
+    steps = Steps(resize=ResizeSettings(True))
+    saved = ImageRecord(
+        steps,
+        "button",
+        "Play",
+        ("ui_button_play_hover",),
+        touched=True,
+        part="hover",
+        saved_steps=steps,
+    )
+    sharper = replace(steps, resize=ResizeSettings(True, sharpen=90))
+    assert not saved.changed_since_saving()
+    assert not replace(saved, asset_name="play").changed_since_saving()
+    assert not replace(saved, exported_ids=()).changed_since_saving()
+    changed = replace(saved, steps=sharper)
+    assert changed.changed_since_saving()
+    assert replace(saved, asset_name="Quit").changed_since_saving()
+    assert replace(saved, asset_name="").changed_since_saving()
+    assert replace(saved, part="normal").changed_since_saving()
+    save_work(project, Work({"a.png": saved, "b.png": changed}))
+    assert load_work(project).images == {"a.png": saved, "b.png": changed}
+
+
+def test_a_sheet_is_unchanged_whatever_its_cells_are_numbered() -> None:
+    cells = ("icon_ore_01", "icon_ore_16")
+    record = ImageRecord(Steps(), "icon", "ore", cells, saved_steps=Steps())
+    assert not record.changed_since_saving()
+    assert replace(record, asset_name="gem").changed_since_saving()
