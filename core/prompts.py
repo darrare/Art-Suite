@@ -7,11 +7,24 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from core.actions import ACTIONS, Action, describe_action
+from core.creatures import CREATURES, describe_one_sheet, describe_sheets
 
 if TYPE_CHECKING:
     from core.project import Project
 
 SUBJECT_PLACEHOLDER = "[type a subject]"
+SAME_STYLE = (
+    "Copy the drawing style of that picture exactly: the same colours, the same eyes, "
+    "the same shading and highlights, and an outline of the same colour and thickness. "
+    "Add nothing that it doesn't have, and leave nothing out."
+)
+SHEET_LAYOUT = (
+    "a landscape image, 4:3, at the highest resolution you can, with poses in even "
+    "columns and rows, played from left to right and then the next row. Every pose is "
+    "in the middle of its own cell, with wide empty gaps, so that no pose touches "
+    "another. No numbers, grid lines or boxes."
+)
+ASK_FOR_NEXT = "Are you ready for the next?"
 LIGHT = "Soft light from the top left."
 VIEW = "Seen straight on, with no perspective."
 # The game mirrors a character to face left, which would mirror its light too.
@@ -42,6 +55,11 @@ class PromptType(Enum):
     SHEET = "sheet"
     CHARACTER = "character"
     ANIMATION = "animation"
+    # Creatures, one for each entry of CREATURES.
+    BOUNCER = "bouncer"
+    TWO_LEGGED = "two_legged_walker"
+    FOUR_LEGGED = "four_legged_walker"
+    FLYER = "flyer"
 
 
 CHARACTERS = (PromptType.CHARACTER, PromptType.ANIMATION)
@@ -122,6 +140,8 @@ def suggest_style(project: Project) -> str:
 
 def suggest_type_text(project: Project, prompt_type: PromptType) -> str:
     """Suggested composition rules for one kind of asset."""
+    if prompt_type.value in CREATURES:
+        return _creature_rules(project, prompt_type)
     text = {
         PromptType.ICON: (
             "A single inventory icon. The whole subject is centred and fully "
@@ -185,8 +205,11 @@ def suggest_type_text(project: Project, prompt_type: PromptType) -> str:
             "Seen from the side at eye level, turned just enough towards the viewer to "
             "read the face. The whole body is visible, with an empty margin on every "
             "side. Both feet are flat on the ground, slightly apart, and the arms are "
-            "a little away from the body, so that every limb can be told apart. Hair "
-            "and clothes stay close to the body."
+            "a little away from the body, so that every limb can be told apart. The arm "
+            "and the leg on the far side of the body (on the right in the picture) are "
+            "clearly darker than the near ones: their sleeve, skin and boot are all "
+            "painted as if in deep shade. Hair and clothes stay close to the body, and a robe, "
+            "skirt or coat ends above the knees, so that both legs are visible."
         ),
         PromptType.ANIMATION: (
             "It is exactly the same character in every pose, and the same as in the "
@@ -195,12 +218,14 @@ def suggest_type_text(project: Project, prompt_type: PromptType) -> str:
             "It is drawn at the same size everywhere, never enlarged to fill the space, "
             "and moves on the spot in the middle of its own cell. Whenever it stands, "
             "its feet are at the same height as in the rest of the row. Anything it "
-            "holds stays in the same hand. There are wide empty gaps, so that no pose "
+            "holds stays in the same hand, at the same length. The arm and the leg on the "
+            "far side of the body are clearly darker than the near ones, in every pose. "
+            "There are wide empty gaps, so that no pose "
             "touches another. No motion lines, trails, glow, dust or other effects, "
             "and no numbers, grid lines or boxes."
         ),
     }[prompt_type]
-    height = project.asset_sizes["sprite"][1]
+    height = project.asset_sizes["character"][1]
     if prompt_type is PromptType.CHARACTER:
         return f"{text} {_simple_enough(height)}"
     if prompt_type is PromptType.ANIMATION:
@@ -219,6 +244,39 @@ def suggest_type_text(project: Project, prompt_type: PromptType) -> str:
             "shapes, strong contrast and very little fine detail."
         )
     return text
+
+
+def _creature_rules(project: Project, prompt_type: PromptType) -> str:
+    """How a creature is built, and what must stay the same in all of its pictures."""
+    creature = CREATURES[prompt_type.value]
+    height = project.asset_sizes["character"][1]
+    if height <= 80:
+        look = "a few big shapes in at most 8 flat colours, with a thick outline"
+    elif height <= 160:
+        look = "big, plain shapes in about 12 colours, with a bold outline"
+    else:
+        look = "clear, plain shapes in a limited set of colours, with a bold outline"
+    return (
+        "The creature: a side-view game creature that faces right in every picture. "
+        f"{creature.body} In the game it is at most {height} pixels tall, so it is made "
+        f"of {look}, without details that would be too small to see.\n\n"
+        "In every picture it is exactly the same creature as in picture 1. "
+        f"{SAME_STYLE} {_steady(prompt_type)}"
+    )
+
+
+def _steady(prompt_type: PromptType) -> str:
+    """What must not change from pose to pose."""
+    ground = (
+        "Whenever it touches the ground, that is at the same height as in the other "
+        "poses of its row. "
+        if CREATURES[prompt_type.value].on_ground
+        else ""
+    )
+    return (
+        "It is drawn at the same size in every pose, never enlarged to fill the space. "
+        f"{ground}No motion lines, trails, glow, dust or other effects."
+    )
 
 
 def _simple_enough(height: int) -> str:
@@ -267,6 +325,44 @@ def another_version_text() -> str:
     )
 
 
+def _background(project: Project) -> str:
+    name = project.prompts.background
+    if name == TRANSPARENT:
+        return (
+            "The background is fully transparent: a PNG with a real alpha channel. Do "
+            "not draw a checkerboard or any other backdrop."
+        )
+    return (
+        f"The background is one flat, solid {name} ({BACKGROUND_COLOURS[name]}), with "
+        f"no gradient, texture or pattern. No {name} appears anywhere in the subject."
+    )
+
+
+def build_sheet_prompt(
+    project: Project, prompt_type: PromptType, action: str, subject: str = ""
+) -> str:
+    """The prompt for one sheet of a creature, to go with the picture of its design.
+
+    The project's style is left out. The picture shows it already, and words for it
+    could pull Gemini away from the picture.
+    """
+    subject = subject.strip().rstrip(".")
+    wording = project.prompts.asset_types[prompt_type.value]
+    parts = [
+        "Create an animation sheet for a 2D game with exactly the creature in the "
+        f"attached picture{f' ({subject})' if subject else ''}. {SAME_STYLE} It faces "
+        "right in every pose.",
+        wording.custom.strip() if wording.is_edited else _steady(prompt_type),
+        describe_one_sheet(
+            CREATURES[prompt_type.value], action, project.prompts.creature_poses
+        ),
+        f"The sheet is {SHEET_LAYOUT}",
+        _background(project),
+        "No cast shadow, text, watermark or signature.",
+    ]
+    return "\n\n".join(part for part in parts if part)
+
+
 def build_prompt(
     project: Project,
     prompt_type: PromptType,
@@ -280,7 +376,8 @@ def build_prompt(
     """
     subject = subject.strip().rstrip(".")
     style = style_text(project).strip()
-    if prompt_type in CHARACTERS:
+    creature = CREATURES.get(prompt_type.value)
+    if prompt_type in CHARACTERS or creature:
         style = style.replace(LIGHT, CHARACTER_LIGHT).replace(VIEW, "").strip()
     if prompt_type is PromptType.ANIMATION:
         who = f" ({subject})" if subject else ""
@@ -288,25 +385,35 @@ def build_prompt(
             "Create an animation sheet for a 2D game, with the character in the "
             f"attached picture{who}."
         )
+    elif creature:
+        opening = (
+            f"We will make {len(creature.sheets) + 1} pictures of one creature for a 2D "
+            f"game, one at a time: {subject or SUBJECT_PLACEHOLDER}.\n\n"
+            f"Make only ONE picture per reply. After each picture, stop and write "
+            f"“{ASK_FOR_NEXT}” in the chat, never inside the picture. Then wait for my "
+            "answer."
+        )
     else:
         opening = f"Create a 2D game asset: {subject or SUBJECT_PLACEHOLDER}."
     parts = [opening]
     if prompt_type is PromptType.ANIMATION:
         parts.append(describe_action(action))
     parts += [type_text(project, prompt_type).strip(), style]
+    if creature:
+        parts += [
+            "PICTURE 1, the design: the creature alone, in the pose described above, "
+            "with an empty margin on every side. Square image.",
+            f"PICTURES 2 to 5 are animation sheets. Each is {SHEET_LAYOUT}",
+            describe_sheets(creature, project.prompts.creature_poses),
+        ]
     if prompt_type is not PromptType.TILE:  # a tile has no background
-        name = project.prompts.background
-        if name == TRANSPARENT:
-            parts.append(
-                "The background is fully transparent: a PNG with a real alpha "
-                "channel. Do not draw a checkerboard or any other backdrop."
-            )
-        else:
-            parts.append(
-                f"The background is one flat, solid {name} "
-                f"({BACKGROUND_COLOURS[name]}), with no gradient, texture or "
-                f"pattern. No {name} appears anywhere in the subject."
-            )
+        parts.append(_background(project))
+    if creature:
+        parts.append(
+            "No picture has a cast shadow, text, a watermark or a signature.\n\n"
+            f"Now make picture 1 only, then stop and ask “{ASK_FOR_NEXT}”"
+        )
+        return "\n\n".join(part for part in parts if part)
     # Poses in rows need more width than a square gives them.
     shape = "Square image, 1024x1024."
     if prompt_type is PromptType.ANIMATION:

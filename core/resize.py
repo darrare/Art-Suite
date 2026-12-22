@@ -76,6 +76,12 @@ class OutputSpec:
     has_opening: bool = False  # a bar's frame, with a fill inside
     is_tile: bool = False  # may be made to repeat
     is_terrain: bool = False  # nine pieces that build a platform of any shape
+    action: str = ""  # what a character does here, such as "walk"
+
+    @property
+    def is_character(self) -> bool:
+        """Whether this is a sheet of poses. Of the size, only the height counts."""
+        return bool(self.action)
 
 
 def output_size(settings: ResizeSettings, spec: OutputSpec, source: Size) -> Size:
@@ -141,6 +147,63 @@ def finish_asset(
     if settings.enabled and pixel:
         result = _limit(result, settings, spec)
     return result.copy() if result is rgba else result
+
+
+def polish_set(
+    images: list[np.ndarray],
+    settings: ResizeSettings,
+    spec: OutputSpec,
+    outline: OutlineSettings,
+) -> list[np.ndarray]:
+    """Sharpen, outline and limit the colours of images that already have their size.
+
+    They are of one height, and get one palette together.
+    """
+    pixel = is_pixel_art(settings, spec)
+    painted = pixel and not spec.pixel_art
+    done = []
+    for image in images:
+        image = sharpen(image, settings.sharpen)
+        image = add_outline(image, outline, hard_edges=pixel and not painted)
+        done.append(_harden(image) if painted else image)
+    if not (settings.enabled and pixel and done):
+        return done
+    together = _limit(np.concatenate(done, axis=1), settings, spec)
+    ends = np.cumsum([image.shape[1] for image in done])
+    return np.split(together, ends[:-1], axis=1)
+
+
+def draw_part(
+    rgba: np.ndarray,
+    corner: tuple[float, float],
+    scale: float,
+    size: Size,
+    hard_edges: bool,
+) -> np.ndarray:
+    """Draw an image at an exact scale and place on a canvas of ``size``.
+
+    ``corner`` is the point of the image, in its own pixels, that lands on the top
+    left corner of the canvas. It may lie outside the image, and between pixels.
+    """
+    left, top = corner
+    wide, tall = size[0] / scale, size[1] / scale
+    if hard_edges:
+        across = left + np.arange(size[0] + 1) / scale
+        down = top + np.arange(size[1] + 1) / scale
+        return _sample(rgba, across, down)
+    height, width = rgba.shape[:2]
+    before_x, before_y = max(math.ceil(-left), 0), max(math.ceil(-top), 0)
+    after_x = max(math.ceil(left + wide) - width, 0)
+    after_y = max(math.ceil(top + tall) - height, 0)
+    room = np.pad(rgba, ((before_y, after_y), (before_x, after_x), (0, 0)))
+    left, top = left + before_x, top + before_y
+    box = (
+        max(left, 0),
+        max(top, 0),
+        min(left + wide, room.shape[1]),
+        min(top + tall, room.shape[0]),
+    )
+    return _shrink(room, size, box)
 
 
 def make_crisp(

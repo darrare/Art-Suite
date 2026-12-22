@@ -19,7 +19,11 @@ class BatchDialog(QDialog):
     """A tick list of the project's other images."""
 
     def __init__(
-        self, source: str, names: list[str], parent: QWidget | None = None
+        self,
+        source: str,
+        names: list[str],
+        parent: QWidget | None = None,
+        may_save: bool = True,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Use these settings on other images")
@@ -44,7 +48,8 @@ class BatchDialog(QDialog):
         layout.addWidget(self.names)
 
         self.save_too = QCheckBox("Also save them as assets now")
-        self.save_too.setChecked(True)
+        self.save_too.setChecked(may_save)
+        self.save_too.setVisible(may_save)
         self.save_too.setToolTip("You'll be asked before anything is replaced.")
         layout.addWidget(self.save_too)
 

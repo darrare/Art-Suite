@@ -12,6 +12,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from core.creatures import POSE_GRIDS
 from core.prompts import BACKGROUND_CHOICES, BACKGROUND_COLOURS, PromptType, Wording
 
 PROJECT_FILE = "project.json"
@@ -25,6 +26,7 @@ ASSET_TYPES: tuple[str, ...] = (
     "button",
     "bar",
     "sprite",
+    "character",
 )
 TERRAIN_SHEET = (8, 6)  # each version of the platform pieces fills 8 x 6 tiles
 STRETCHABLE = ("frame", "button", "bar")  # drawn at any size by the game
@@ -72,6 +74,7 @@ def default_asset_sizes(base_unit: int) -> dict[str, Size]:
         "button": (4, 1.5),
         "bar": (4, 1),
         "sprite": (2, 2),
+        "character": (2, 2),  # only the height counts, that of a standing character
     }
     return {
         kind: (round(base_unit * wide), round(base_unit * tall))
@@ -83,8 +86,11 @@ def is_usual_size(asset_type: str, size: Size, usual: Size) -> bool:
     """Whether an asset has its project's size for its type.
 
     Stretchable types keep their own proportions, so they only have to fit in it.
-    For platform pieces both sizes are those of one tile.
+    For platform pieces both sizes are those of one tile. A character's poses are
+    larger than the character, so their size says nothing.
     """
+    if asset_type == "character":
+        return True
     if asset_type not in STRETCHABLE:
         return size == usual
     return size[0] <= usual[0] and size[1] <= usual[1]
@@ -104,6 +110,7 @@ class PromptSettings:
 
     mood: str = ""
     background: str = "magenta"
+    creature_poses: int = 16  # on each sheet of a creature, except for Idle
     style: Wording = field(default_factory=Wording)
     asset_types: dict[str, Wording] = field(
         default_factory=lambda: {kind.value: Wording() for kind in PromptType}
@@ -171,6 +178,26 @@ def _folder_name(name: str) -> str:
     return cleaned[:80].strip(" .")
 
 
+def is_safe_file_name(name: str) -> bool:
+    """Whether a file name from elsewhere is a plain name that Windows can use."""
+    if not name or re.search(r'[<>:"/\\|?*\x00-\x1f]', name) or name[-1] in " .":
+        return False
+    return name.split(".")[0].strip().lower() not in _RESERVED_NAMES and name != ".."
+
+
+def free_project_name(root: Path, name: str) -> tuple[str, str]:
+    """A project name that isn't taken yet, and the name of its folder.
+
+    Raises:
+        ProjectError: if the name can't be used.
+    """
+    name = " ".join(name.split())[:70]
+    free, number = name, 2
+    while (root / _folder_name(free)).exists():
+        free, number = f"{name} {number}", number + 1
+    return free, _folder_name(free)
+
+
 def create_project(root: Path, name: str, preset: Preset) -> Project:
     """Create a project folder under ``root`` and save its first settings.
 
@@ -202,13 +229,18 @@ def list_projects(root: Path) -> list[Path]:
     )
 
 
+def project_text(project: Project) -> str:
+    """The settings as they are written to the project's file."""
+    return json.dumps(_to_dict(project), indent=2, ensure_ascii=False) + "\n"
+
+
 def save_project(project: Project) -> None:
     """Write the settings, replacing the old file only once the new one is complete.
 
     Raises:
         ProjectError: if the folder or file can't be written.
     """
-    text = json.dumps(_to_dict(project), indent=2, ensure_ascii=False) + "\n"
+    text = project_text(project)
     target = project.folder / PROJECT_FILE
     temporary = target.with_suffix(".json.tmp")
     try:
@@ -304,6 +336,7 @@ def _to_dict(project: Project) -> dict[str, Any]:
         "prompts": {
             "mood": prompts.mood,
             "background": prompts.background,
+            "creature_poses": prompts.creature_poses,
             "background_colour": BACKGROUND_COLOURS.get(prompts.background),
             "style": wording(prompts.style),
             "asset_types": {
@@ -328,6 +361,8 @@ def _from_dict(folder: Path, data: dict[str, Any]) -> Project:
     sizes = default_asset_sizes(base_unit)
     saved_sizes = data.get("asset_sizes", {})
     sizes.update({kind: size(saved_sizes[kind]) for kind in sizes if kind in saved_sizes})
+    if "character" not in saved_sizes:  # written when characters were sprites
+        sizes["character"] = (sizes["sprite"][1], sizes["sprite"][1])
 
     palette = data.get("palette", {})
     limit = palette.get("max_colours")
@@ -335,6 +370,9 @@ def _from_dict(folder: Path, data: dict[str, Any]) -> Project:
     background = prompts.get("background", "magenta")
     if background not in BACKGROUND_CHOICES:
         raise ValueError("unknown background colour")
+    creature_poses = prompts.get("creature_poses", 16)
+    if creature_poses not in POSE_GRIDS:
+        raise ValueError("unknown number of poses")
     saved_types = prompts.get("asset_types", {})
     return Project(
         folder=folder,
@@ -351,6 +389,7 @@ def _from_dict(folder: Path, data: dict[str, Any]) -> Project:
         prompts=PromptSettings(
             mood=str(prompts.get("mood", "")),
             background=background,
+            creature_poses=int(creature_poses),
             style=wording(prompts.get("style", {})),
             asset_types={
                 kind.value: wording(saved_types.get(kind.value, {}))

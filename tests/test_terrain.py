@@ -224,6 +224,7 @@ def varied() -> Terrain:
     return made
 
 
+@pytest.mark.slow
 def test_versions_have_the_same_edges_and_other_insides(
     varied: Terrain, terrain: Terrain
 ) -> None:
@@ -240,6 +241,7 @@ def test_versions_have_the_same_edges_and_other_insides(
         assert gap[10:22, 10:22].mean() > 2
 
 
+@pytest.mark.slow
 def test_versions_fit_together_in_any_order(varied: Terrain) -> None:
     ground = np.random.default_rng(4).random((14, 14)) < 0.6
     level = build_level(varied, ground)[..., 3].astype(int)
@@ -253,6 +255,7 @@ def test_versions_fit_together_in_any_order(varied: Terrain) -> None:
             assert np.abs(edge[0] - edge[1]).max() <= 60
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(("versions", "total"), [(1, 3), (2, 6), (3, 9)])
 def test_every_picture_gives_as_many_versions(versions: int, total: int) -> None:
     extra = (("b", drawing(20)), ("c", drawing(25)))
@@ -260,6 +263,7 @@ def test_every_picture_gives_as_many_versions(versions: int, total: int) -> None
     assert made is not None and made.versions == total
 
 
+@pytest.mark.slow
 def test_versions_stop_at_what_godot_can_show() -> None:
     assert most_looks((64, 64)) == 24
     assert most_looks((256, 256)) * 256 * 6 <= 16384
@@ -269,6 +273,7 @@ def test_versions_stop_at_what_godot_can_show() -> None:
     assert made is not None and made.versions == 24
 
 
+@pytest.mark.slow
 def test_remembered_versions_are_the_same_as_new_ones(varied: Terrain) -> None:
     terrain_module._finished = terrain_module._Finished()
     extra = (("b.png", drawing(noise=30)),)
@@ -337,12 +342,12 @@ def saved(tmp_path: Path) -> Project:
 def test_export_and_tile_set(tmp_path: Path) -> None:
     project = saved(tmp_path)
     files = package_files(project)
-    assert "assets/terrain_grass.tres" in files
+    assert "assets/platforms/terrain_grass.tres" in files
     entry = load_manifest(project)["assets"]["terrain_grass"]
     assert (entry["width"], entry["height"]) == (512, 3 * 384)
     assert entry["terrain"]["versions"] == 3
     assert entry["terrain"]["tile_width"] == entry["terrain"]["tile_height"] == 64
-    text = files["assets/terrain_grass.tres"].read_text(encoding="utf-8")
+    text = files["assets/platforms/terrain_grass.tres"].read_text(encoding="utf-8")
     assert len(re.findall(r"^\d:\d+/0 = 0$", text, re.M)) == 3 * 47
     assert text.count("physics_layer_0/polygon_0/points") == 3 * 47
     assert text.count("terrains_peering_bit/top_side = 0") == 3 * sum(
@@ -361,7 +366,7 @@ def test_tile_set_goes_when_its_asset_does(tmp_path: Path) -> None:
     manifest["assets"].clear()
     save_manifest(project, manifest)
     update_package(project)
-    assert not (project.output_folder / "assets/terrain_grass.tres").exists()
+    assert not (project.output_folder / "assets/platforms/terrain_grass.tres").exists()
 
 
 def test_saving_other_pictures_is_refused(tmp_path: Path) -> None:
@@ -378,6 +383,7 @@ def test_sample_level_shows_inside_corners() -> None:
     assert ground.max() == 1
 
 
+@pytest.mark.slow
 def test_every_version_changes_colour_alike() -> None:
     other = drawing()
     other[..., 0] = np.where(other[..., 3] > 0, 200, 0)  # much redder

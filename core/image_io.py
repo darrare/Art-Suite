@@ -26,13 +26,21 @@ def load_image(path: str | Path) -> np.ndarray:
     return _read(Path(path), None)
 
 
-def load_thumbnail(path: str | Path, size: int) -> np.ndarray:
+def load_thumbnail(
+    path: str | Path, size: int, first: tuple[int, int] | None = None
+) -> np.ndarray:
     """Read a small RGBA copy of an image that fits in ``size`` x ``size``.
+
+    ``first`` is the size of the top left part to show, instead of all of it.
 
     Raises:
         ImageLoadError: if the file is missing, unreadable or not an image.
     """
-    return _read(Path(path), size)
+    if first is None:
+        return _read(Path(path), size)
+    part = Image.fromarray(load_image(path)[: first[1], : first[0]])
+    part.thumbnail((size, size))
+    return np.asarray(part)
 
 
 def list_images(folder: Path) -> list[Path]:

@@ -83,7 +83,7 @@ def test_only_real_assets_are_mentioned(project: Project) -> None:
     text = read(project, "ASSETS.md") + read(project, "PROMPTS.md")
     text = text.replace("`tile_size`", "")  # a setting in Godot
     assert set(re.findall(r"\b(?:icon|tile|ui_frame|sprite)_[a-z]+\w*", text)) == listed
-    for path in re.findall(rf"res://{GAME_FOLDER}/(assets/\w+\.\w+)", text):
+    for path in re.findall(rf"res://{GAME_FOLDER}/(assets/[\w/]+\.\w+)", text):
         assert (project.output_folder / path).is_file()
     assert "can't be stretched" in text
 
@@ -104,8 +104,8 @@ def test_texture_filter_follows_the_art_style(project: Project) -> None:
 
 def test_stylebox_matches_the_manifest(project: Project) -> None:
     update_package(project)
-    text = read(project, "assets/ui_frame_oak.tres")
-    assert f'path="res://{GAME_FOLDER}/assets/ui_frame_oak.png"' in text
+    text = read(project, "assets/frames/ui_frame_oak.tres")
+    assert f'path="res://{GAME_FOLDER}/assets/frames/ui_frame_oak.png"' in text
     for line in (
         "texture_margin_left = 21.0",
         "texture_margin_bottom = 24.0",
@@ -136,11 +136,11 @@ def test_removed_assets_leave_the_instructions(project: Project) -> None:
     remove_assets(project, ["ui_frame_oak"], discard)
     update_package(project)
     assert "ui_frame_oak" not in read(project, "ASSETS.md") + read(project, "PROMPTS.md")
-    assert not (project.output_folder / "assets/ui_frame_oak.tres").exists()
+    assert not (project.output_folder / "assets/frames/ui_frame_oak.tres").exists()
 
 
 def test_zip_holds_the_whole_package(project: Project, tmp_path: Path) -> None:
-    (project.output_folder / "assets/icon_stray.png").write_bytes(b"x")
+    (project.output_folder / "assets/icons/icon_stray.png").write_bytes(b"x")
     target = tmp_path / "art.zip"
     assert publish_zip(project, target) == 4
     with zipfile.ZipFile(target) as archive:
@@ -153,22 +153,22 @@ def test_zip_holds_the_whole_package(project: Project, tmp_path: Path) -> None:
 
 
 def test_sending_only_touches_its_own_files(project: Project, game: Path) -> None:
-    (game / GAME_FOLDER / "assets").mkdir(parents=True)
-    for name in ("CLAUDE.md", "assets/icon_old.png", "assets/icon_ore_01.png.import"):
+    (game / GAME_FOLDER / "assets/icons").mkdir(parents=True)
+    for name in ("CLAUDE.md", "assets/icons/icon_old.png", "assets/icons/icon_ore_01.png.import"):
         (game / GAME_FOLDER / name).write_text("theirs")
     plan = plan_send(project, game)
     assert len(plan.new) == 8 and not plan.replaced
-    assert plan.left_over == ("assets/icon_old.png",)
+    assert plan.left_over == ("assets/icons/icon_old.png",)
     assert not (game / GAME_FOLDER / "ASSETS.md").exists()  # planning changes nothing
     send_to_game(project, plan)
     assert (game / "CLAUDE.md").read_text() == "mine"
-    for name in ("CLAUDE.md", "assets/icon_old.png", "assets/icon_ore_01.png.import"):
+    for name in ("CLAUDE.md", "assets/icons/icon_old.png", "assets/icons/icon_ore_01.png.import"):
         assert (game / GAME_FOLDER / name).read_text() == "theirs"
     assert len(plan_send(project, game).unchanged) == 8
 
     export_asset(project, "icon", "icon_ore_01", picture(alpha=100))
     again = plan_send(project, game)
-    assert again.replaced == ("assets/icon_ore_01.png",) and not again.new
+    assert again.replaced == ("assets/icons/icon_ore_01.png",) and not again.new
     send_to_game(project, again)
     assert not list(game.rglob("*.tmp"))
 
@@ -176,7 +176,7 @@ def test_sending_only_touches_its_own_files(project: Project, game: Path) -> Non
 def test_problems_stop_the_package(project: Project, tmp_path: Path, game: Path) -> None:
     with pytest.raises(ProjectError, match="project.godot"):
         plan_send(project, tmp_path)
-    (project.output_folder / "assets/icon_ore_02.png").unlink()
+    (project.output_folder / "assets/icons/icon_ore_02.png").unlink()
     with pytest.raises(ProjectError, match="icon_ore_02"):
         plan_send(project, game)
     empty = create_project(tmp_path, "Empty", PRESETS[0])
@@ -213,7 +213,7 @@ def test_buttons_and_bars_are_explained(project: Project) -> None:
     assert "| `ui_button_play` | pressed | `ui_button_play_pressed` |" in text
     assert "fill.offset_right = -9" in text and "| 9, 9, 9, 9 | empty |" in text
     assert text.index("bar.add_child(fill)") < text.index("bar.add_child(frame)")
-    style = read(project, "assets/ui_button_play_hover.tres")
+    style = read(project, "assets/buttons/ui_button_play_hover.tres")
     assert "content_margin_top = 8.0" in style
     prompts = read(project, "PROMPTS.md")
     assert "health bar scene" in prompts and "`ui_button_play`" in prompts
@@ -325,3 +325,76 @@ def test_tiles_say_which_way_they_repeat(project: Project) -> None:
     prompts = read(project, "PROMPTS.md")
     assert "cover the screen with `tile_grass`" in prompts
     assert "ground from `tile_ground`" in prompts
+
+
+def moves(pictures: int, frames: list[int], loops: bool = True) -> dict[str, object]:
+    return {
+        "frame_width": 40,
+        "frame_height": 30,
+        "columns": 2,
+        "pictures": pictures,
+        "frames": frames,
+        "speed": 12.0,
+        "loops": loops,
+        "feet": {"x": 20, "y": 27},
+        "body": {"width": 16, "height": 24},
+    }
+
+
+def save_slime(project: Project, *actions: str) -> None:
+    made = {
+        "walk": moves(3, [0, 1, 2, 1]),
+        "idle": moves(2, [0, 1]),
+        "die": moves(4, [0, 1, 2, 3], loops=False),
+    }
+    export_assets(
+        project,
+        "character",
+        [(f"character_slime_{a}", picture(80, 60)) for a in actions],
+        details={
+            f"character_slime_{a}": {
+                "animation": made[a],
+                "set": "character_slime",
+                "part": a,
+            }
+            for a in actions
+        },
+    )
+    update_package(project)
+
+
+def test_a_character_gets_one_file_with_all_its_actions(project: Project) -> None:
+    save_slime(project, "walk", "idle", "die")
+    entry = load_manifest(project)["assets"]["character_slime_walk"]
+    assert entry["spriteframes"] == "assets/characters/slime/character_slime.tres"
+    text = read(project, "assets/characters/slime/character_slime.tres")
+    assert re.findall(r'"name": &"(\w+)"', text) == ["idle", "walk", "die"]
+    assert re.findall(r'"loop": (\w+)', text) == ["true", "true", "false"]
+    assert text.count("[sub_resource") == 9 and "load_steps=13 " in text
+    assert text.count('"texture": SubResource("walk_1")') == 2  # shown twice
+    third = text[text.index('id="walk_2"') :]
+    assert "region = Rect2(0, 30, 40, 30)" in third.splitlines()[2]
+    assert f'path="res://{GAME_FOLDER}/assets/characters/slime/character_slime_die.png"' in text
+    assert "assets/characters/slime/character_slime.tres" in package_files(project)
+
+
+def test_instructions_for_a_character(project: Project) -> None:
+    save_slime(project, "walk", "idle", "die")
+    text, prompts = read(project, "ASSETS.md"), read(project, "PROMPTS.md")
+    assert "sprite.offset = Vector2(-20, -27)" in text
+    assert 'sprite.play("idle")' in text and 'sprite.play("die")\nawait' in text
+    assert "| `walk` | `character_slime_walk` | 4 | 12 | 0.33 s | repeats |" in text
+    assert "| `die` | `character_slime_die` | 4 | 12 | 0.33 s | once |" in text
+    assert "itself is 16x24" in text
+    assert "`character_slime`, which has the animations `idle`, `walk`, `die`" in prompts
+
+
+def test_removing_actions_updates_the_character(project: Project) -> None:
+    save_slime(project, "walk", "idle")
+    remove_assets(project, ["character_slime_walk"], lambda p: p.unlink() is None)
+    update_package(project)
+    assert "walk" not in read(project, "assets/characters/slime/character_slime.tres")
+    remove_assets(project, ["character_slime_idle"], lambda p: p.unlink() is None)
+    update_package(project)
+    assert not (project.output_folder / "assets/characters/slime/character_slime.tres").exists()
+    assert "## Characters" not in read(project, "ASSETS.md")

@@ -13,6 +13,24 @@ from typing import Any
 import numpy as np
 
 from core.background import BackgroundSettings, remove_background
+from core.character import (
+    BETWEEN_CHOICES,
+    FARTHEST,
+    FASTEST,
+    LARGEST_SIZE,
+    MOST_POSES,
+    SMALLEST_SIZE,
+    ActionSheet,
+    AnimationSettings,
+    Character,
+    PoseSheet,
+    film_strip,
+    find_pose_grid,
+    find_poses,
+    make_character,
+    standing_size,
+    strip_layout,
+)
 from core.colour import MOST, ColourSettings, Look, adjust_colours, measure_look
 from core.export import FrameData, Margins, TileData, make_asset_id
 from core.frame import (
@@ -34,6 +52,7 @@ from core.frame import (
     prepare_frame,
     turn,
 )
+from core.keep import Keep
 from core.outline import MAX_WIDTH, OutlineSettings
 from core.project import (
     ASSET_TYPES,
@@ -54,7 +73,15 @@ from core.resize import (
 from core.sheet import MAX_CELLS, Piece, SheetSettings, split_sheet
 from core.terrain import MAX_VERSIONS, find_backdrop, finish_terrain
 from core.tile import TileSettings, find_sky, finish_tile
-from core.ui_kit import FILL, FRAME, KINDS, default_opening, find_opening, match_parts
+from core.ui_kit import (
+    FILL,
+    FRAME,
+    default_opening,
+    find_opening,
+    in_order,
+    is_part,
+    match_parts,
+)
 
 STEPS_FILE = "steps.json"
 FILE_VERSION = 1
@@ -71,6 +98,7 @@ class Steps:
     frame: FrameSettings = field(default_factory=FrameSettings)
     tile: TileSettings = field(default_factory=TileSettings)
     colour: ColourSettings = field(default_factory=ColourSettings)
+    animation: AnimationSettings = field(default_factory=AnimationSettings)
 
 
 @dataclass(frozen=True)
@@ -130,6 +158,9 @@ class Shared:
     look: Look | None = None  # the colours that the whole set starts from
     # Platform pieces: other pictures by name, cut out, or None for a missing one.
     extra: tuple[tuple[str, np.ndarray | None], ...] = ()
+    # Characters: the poses of this picture, and the other actions.
+    poses: PoseSheet | None = None
+    cast: tuple[ActionSheet, ...] = ()
 
 
 def output_spec(project: Project, asset_type: str, part: str = "") -> OutputSpec:
@@ -150,6 +181,7 @@ def output_spec(project: Project, asset_type: str, part: str = "") -> OutputSpec
         has_opening=asset_type == "bar" and part == FRAME,
         is_tile=asset_type == "tile",
         is_terrain=asset_type == "terrain",
+        action=part if asset_type == "character" else "",
     )
 
 
@@ -213,13 +245,15 @@ def finish(
     spec: OutputSpec,
     shared: Shared | None = None,
     stop: Callable[[], bool] = lambda: False,
+    keep: Keep | None = None,
 ) -> list[Piece]:
     """Run the remaining tools on the result of ``cut_out``.
 
     Gives one piece, or one per cell if the image is a sheet to split. Platform
     pieces come as one picture. If they weren't found, it is the cut-out image and
     has no ``terrain``. They can take a while, so ``stop`` is asked whether to give
-    up, which raises ``Stopped``.
+    up, which raises ``Stopped``. ``keep`` remembers finished characters, which are the
+    same whichever of their actions is open.
     """
     if spec.is_terrain:
         look = None if steps.colour.changes_nothing else measure_look(cut)
@@ -234,12 +268,52 @@ def finish(
             lambda pixels: adjust_colours(pixels, steps.colour, look),
         )
         return [Piece(terrain.pixels if terrain else cut, terrain=terrain)]
+    if spec.is_character:
+        character = _finish_character(cut, steps, spec, shared or Shared(), stop, keep)
+        mine = character.animation(spec.action) if character else None
+        if mine is None:
+            return [Piece(cut)]
+        return [Piece(film_strip(mine), character=character)]
     cut = adjust_colours(cut, steps.colour, shared.look if shared else None)
     pieces = split_sheet(cut, steps.sheet) if steps.sheet.enabled else [Piece(cut)]
     return [
         piece if piece.pixels is None else _finish_piece(piece, steps, spec, shared)
         for piece in pieces
     ]
+
+
+def _finish_character(
+    cut: np.ndarray,
+    steps: Steps,
+    spec: OutputSpec,
+    shared: Shared,
+    stop: Callable[[], bool],
+    keep: Keep | None,
+) -> Character | None:
+    poses = shared.poses or find_poses(cut, steps.sheet.rows, steps.sheet.columns)
+    sheets = {sheet.action: sheet for sheet in shared.cast}
+    sheets[spec.action] = ActionSheet(spec.action, poses, steps.animation)
+    ordered = [sheets[part] for part in in_order("character", list(sheets))]
+    used = tuple((s.action, id(s.sheet), s.settings) for s in ordered)
+    looks = (steps.resize, steps.outline, steps.colour, replace(spec, action=""))
+    key = ("character", used, *looks)
+    if keep is not None and (known := keep.get(key)) is not None:
+        return known[0]
+    look = None
+    if not steps.colour.changes_nothing:  # all alike, whichever action is open
+        first = next((s.sheet.poses[0] for s in ordered if s.sheet.poses), None)
+        look = measure_look(first.pixels) if first else None
+    character = make_character(
+        ordered,
+        steps.resize,
+        spec,
+        steps.outline,
+        stop,
+        lambda pixels: adjust_colours(pixels, steps.colour, look),
+    )
+    if keep is not None:
+        keep.put(key, (character, ordered))
+    return character
 
 
 def _finish_piece(
@@ -307,6 +381,7 @@ def steps_for_another(steps: Steps, colours: tuple[str, ...]) -> Steps:
         background=background,
         frame=for_another(steps.frame),
         tile=replace(steps.tile, region=None, extra=()),
+        animation=AnimationSettings(),
     )
 
 
@@ -424,6 +499,26 @@ def fit_tile(steps: Steps, rgba: np.ndarray) -> Steps:
     return replace(steps, background=background, tile=replace(steps.tile, repeats=WIDE))
 
 
+def fit_character(steps: Steps, rgba: np.ndarray, rows: int, columns: int) -> Steps:
+    """Adapt a new sheet of poses to how many it shows.
+
+    ``rows`` and ``columns`` are used if that can't be told from the picture.
+    """
+    if not steps.background.colours:
+        colour = find_backdrop(rgba)
+        if colour:
+            background = replace(steps.background, colours=(colour,))
+            steps = replace(steps, background=background)
+    grid = find_pose_grid(cut_out(rgba, steps)) or (rows, columns)
+    return replace(steps, sheet=SheetSettings(True, *grid))
+
+
+def as_character(steps: Steps, start: Steps) -> Steps:
+    """Turn another kind of asset into poses, keeping a background that was chosen."""
+    background = steps.background if steps.background.colours else start.background
+    return replace(start, background=background, colour=steps.colour)
+
+
 def fit_terrain(steps: Steps, rgba: np.ndarray) -> Steps:
     """Adapt a new picture of platform pieces, whatever colour is behind them."""
     colour = None if steps.background.colours else find_backdrop(rgba)
@@ -483,6 +578,35 @@ def terrain_details(piece: Piece) -> dict[str, Any]:
             "tile_height": piece.terrain.tile[1],
             "versions": piece.terrain.versions,
             "surface": dict(zip(sides, piece.terrain.insets, strict=True)),
+        }
+    }
+
+
+def animation_details(character: Character, action: str) -> dict[str, Any]:
+    """What the game needs to play one action, for its manifest entry.
+
+    Raises:
+        ProjectError: if there are no poses for it.
+    """
+    animation = character.animation(action)
+    if animation is None:
+        raise ProjectError(
+            f"No poses were found for “{action.replace('_', ' ')}”. Open its picture "
+            "and check the background and the Animate tab."
+        )
+    pictures, columns = strip_layout(animation)
+    body = standing_size(character)
+    return {
+        "animation": {
+            "frame_width": character.size[0],
+            "frame_height": character.size[1],
+            "columns": columns,
+            "pictures": len(pictures),
+            "frames": [pictures.index(frame) for frame in animation.played],
+            "speed": animation.frame_rate,
+            "loops": animation.loops,
+            "feet": {"x": character.feet[0], "y": character.feet[1]},
+            "body": {"width": body[0], "height": body[1]},
         }
     }
 
@@ -596,7 +720,7 @@ def _record(saved: dict[str, Any]) -> ImageRecord:
     asset = saved.get("asset", {})
     asset_type = _asset_type(asset.get("type", "icon"))
     part = asset.get("part", "")
-    if part not in (KINDS[asset_type].parts if asset_type in KINDS else ("",)):
+    if not is_part(asset_type, part):
         raise ValueError("unknown part")
     exported = asset.get("exported_ids", [])
     if asset.get("exported_id"):  # written before sheets could be split
@@ -625,6 +749,7 @@ def _steps(saved: dict[str, Any]) -> Steps:
         frame=_frame(saved.get("frame", {})),
         tile=_tile(saved.get("tile", {})),
         colour=_colour(saved.get("colour", {})),
+        animation=_animation(saved.get("animation", {})),
     )
 
 
@@ -667,6 +792,35 @@ def _sheet(saved: dict[str, Any]) -> SheetSettings:
         offset_x=_number(saved, "offset_x", 0, MAX_SIZE, least=-MAX_SIZE),
         offset_y=_number(saved, "offset_y", 0, MAX_SIZE, least=-MAX_SIZE),
         inset=_number(saved, "inset", 0, MAX_SIZE),
+    )
+
+
+def _animation(saved: dict[str, Any]) -> AnimationSettings:
+    def optional(key: str, most: int, least: int) -> int | None:
+        if saved.get(key) is None:
+            return None
+        return _number(saved, key, least, most, least=least)
+
+    order = saved.get("order")
+    if order is not None:
+        order = tuple(order)
+        if len(order) > MOST_POSES or not all(isinstance(n, int) for n in order):
+            raise ValueError("unknown poses")
+    nudges = tuple((int(n), float(x), float(y)) for n, x, y in saved.get("nudges", ()))
+    if not all(max(abs(x), abs(y)) <= FARTHEST for _, x, y in nudges):
+        raise ValueError("a pose was moved too far")
+    loops = saved.get("loops")
+    between = saved.get("between", 0)
+    if between not in BETWEEN_CHOICES:
+        raise ValueError("unknown number of poses in between")
+    return AnimationSettings(
+        size=optional("size", LARGEST_SIZE, SMALLEST_SIZE),
+        grounded=bool(saved.get("grounded", True)),
+        order=order,
+        nudges=nudges,
+        speed=optional("speed", FASTEST, 1),
+        loops=None if loops is None else bool(loops),
+        between=int(between),
     )
 
 

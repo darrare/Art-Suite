@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from core.background import BackgroundSettings, remove_background
+from core.character import Character
 from core.frame import Guides
 from core.terrain import Terrain
 
@@ -46,7 +47,7 @@ class Piece:
     ``guides`` they stretch by and the ``angle`` they were turned, and a bar's frame
     the ``opening`` its fill goes in, as distances from its edges. ``drawn`` is the
     size in pixels that pixel art turned out to be drawn at. Platform pieces carry
-    the finished ``terrain``.
+    the finished ``terrain``, and poses the whole ``character``.
     """
 
     pixels: np.ndarray | None
@@ -57,6 +58,7 @@ class Piece:
     opening: Guides | None = None
     drawn: tuple[int, int] | None = None
     terrain: Terrain | None = None
+    character: Character | None = None
 
 
 def cell_boxes(settings: SheetSettings, width: int, height: int) -> list[Box]:

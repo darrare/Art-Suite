@@ -82,6 +82,12 @@ class ResizePanel(QScrollArea):
         )
         self.size_choice.currentIndexChanged.connect(self._size_mode_edited)
         self._form.addRow("Size", self.size_choice)
+        self._height_hint = QLabel(
+            "How tall the character is when it stands. All its actions follow this size, "
+            "the sharpening, the border and the colours."
+        )
+        self._height_hint.setWordWrap(True)
+        self._form.addRow(self._height_hint)
         self.custom_size = SizeEdit("Of the finished asset.")
         self.custom_size.size_changed.connect(
             lambda: self._change("size", size=self.custom_size.size_value())
@@ -159,7 +165,7 @@ class ResizePanel(QScrollArea):
         layout.addWidget(self._pixel_options)
         pixel = QVBoxLayout(self._pixel_options)
         pixel.setContentsMargins(0, 0, 0, 0)
-        pixel_form = QFormLayout()
+        self._pixel_form = pixel_form = QFormLayout()
         pixel.addLayout(pixel_form)
         self.colour_limit = QSpinBox()
         self.colour_limit.setRange(0, 256)
@@ -290,9 +296,17 @@ class ResizePanel(QScrollArea):
         self._spec = spec
         self.enabled_box.setChecked(settings.enabled)
         self._options.setEnabled(settings.enabled)
-        self.size_choice.setItemText(
-            0, f"Project's size ({spec.size[0]} x {spec.size[1]})"
-        )
+        # A character's poses all need the same treatment, or it would jump about.
+        poses = spec.is_character
+        size = f"{spec.size[0]} x {spec.size[1]}"
+        if poses:
+            size = f"{spec.size[1]} tall"
+        self.size_choice.setItemText(0, f"Project's size ({size})")
+        self.custom_size.set_only_height(poses)
+        self._form.setRowVisible(self._height_hint, poses)
+        for row in (self.trim, self.margin, self.align):
+            self._form.setRowVisible(row, not poses)
+        self._pixel_form.setRowVisible(self.block, not poses)
         self.size_choice.setCurrentIndex(0 if settings.size is None else 1)
         self._form.setRowVisible(self.custom_size, settings.size is not None)
         if settings.size is not None:
@@ -307,7 +321,7 @@ class ResizePanel(QScrollArea):
         self._pixel_options.setVisible(is_pixel_art(settings, spec))
         self._pixel_options.setEnabled(settings.enabled)
         for slider in (self.shift_x, self.shift_y):  # only an even grid can be moved
-            slider.setVisible(spec.pixel_art or settings.block > 0)
+            slider.setVisible((spec.pixel_art or settings.block > 0) and not poses)
         self.colour_limit.setValue(settings.colour_limit)
         self.block.setValue(settings.block)
         self.shift_x.set_value(settings.shift_x)

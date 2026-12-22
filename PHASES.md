@@ -18,7 +18,7 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 | 8c. Pixel art checkbox | Built, needs a try with real Gemini pixel art |
 | 9. Seamless tiles | Done |
 | 9b. Platform pieces | Done. Versions of each piece need a try by hand |
-| 10. Character animations | Next. The prompts are built, the rest isn't started |
+| 10. Character animations | The Animate tab and the player are built. The export waits for a test with simple creatures |
 
 ## Decisions that span phases
 
@@ -299,10 +299,10 @@ Not included: slopes, and one kind of ground blending into another.
 
 Goal: turn Gemini's sheets of poses into a character that moves in the game: always the same size, feet steady on the ground, and playing by itself in Godot.
 
-**The prompts are already built** (`core/actions.py`, `core/prompts.py`, and "Character (start here)" and "Character animation" in the prompt panel). First one picture of the character, then one sheet per action with that picture attached. `core/actions.py` also knows each action's grid, pose count and whether it loops. Use that as the starting settings instead of guessing again.
+**The prompts are already built** (`core/actions.py`, `core/prompts.py`, and "Person: first picture" and "Person: one action" in the prompt panel). First one picture of the character, then one sheet per action with that picture attached. `core/actions.py` also knows each action's grid, pose count and whether it loops. Use that as the starting settings instead of guessing again.
 
 Needs from you:
-- One character made with the "Character (start here)" prompt, and sheets for at least Stand still, Walk and Attack, in a project's input folder
+- One character made with the "Person: first picture" prompt, and sheets for at least Stand still, Walk and Attack, in a project's input folder
 - The older `warrior_walk`, `warrior_swing`, `warrior_die` and `image_969be11d` in Avendia are too detailed for the game, but fine for testing. Work on copies, as always
 
 What the first sheets showed (December 2026):
@@ -327,6 +327,37 @@ Build:
 - Export one PNG per action, and one Godot `SpriteFrames` `.tres` per character with every action, its speed and whether it loops
 - Handoff: an `ASSETS.md` section on using it with `AnimatedSprite2D`: placing it by the feet, `flip_h` to face left, and starting an action. Add an example to `PROMPTS.md`
 - Manifest addition: `animation`, with character, action, pose size and count, speed, loop and where the feet are. It only adds to entries of the new type. Tell me before changing anything that exists
+
+**Built so far** (`core/character.py`, `ui/animate_panel.py`, `ui/player_window.py`): everything above up to and including the player. What the first real character (Mage) taught:
+- The standing height isn't the same in every sheet (372 and 378 pixels), though the head is. So sheets are compared by the head, and only corrected if they differ by more than 4%. A turned head can't be compared, and the Animate tab says so
+- Gemini draws whole sheets off to one side: Run was 6% of the character's height off compared with Idle. So each sheet is placed by the middle of what is visible in its standing pose, or on average for a loop. Within a sheet the cells keep the poses in place
+- The arrangement is read from the picture, because Gemini doesn't always draw the one asked for (Attack came as 2 x 2)
+- All actions of a character are finished together and share size, sharpening, border, colours and palette. Every canvas is as wide to the left as to the right, so that `flip_h` doesn't move the character
+- Gemini drew the same step twice in Run, as it can't tell two equal legs apart. The prompts now ask for a darker far arm and leg, also in the first picture, and say where each leg points. Walk has 6 poses instead of 8. These need a try with new sheets
+- Poses are put in another order by dragging them
+- A slime is all head, so its squashed poses looked like a larger drawing and it was enlarged to 147%. If the poses of a sheet don't agree on a size, their area is compared instead. That found the first real slime's Jump, drawn at 79%
+- A slime's flat underside passed for planted feet and shifted it sideways. Feet now only count as planted if they are as wide as before
+- “Cast a spell (quick)” is an action, with the user's own six poses: the big wind-up of Attack is too slow for a fast game
+- Gemini ignored “the far side is darker” in the first picture, so the prompt now names the side, sleeve, skin and boot. Still to be tried with Run
+- Gemini draws the same stance up to 11 px (3%) to the side, which looks like sliding. Poses that stand like the first one or the one before are now held in place by their feet; real steps are left alone
+
+**In-between poses** (`core/between.py`, a choice of none, 1 or 3 in the Animate tab): calculates poses between Gemini's, as asking Gemini for 8 to 16 would make each too small and less consistent. The action keeps its length. Good for the slime, usable for small movements of a person, and thin things such as a staff bend a little. Off for pixel art. The export saves `Animation.played` at `Animation.frame_rate`
+
+**16 poses on a sheet work** (tried with the slime's Walk and Attack): the same creature in all 32 poses, and sharp enough at 256 pixels although the sheets were 1152x864. Much better than calculated poses where the shape or face changes a lot. The creature prompts offer 4, 8 or 16, with 16 to begin with. Idle keeps 4 plus calculated ones. A sheet with more poses plays faster, so an action takes as long
+
+**Timing belongs in the prompt.** “Evenly spaced” poses made the slime's hop look linear. The prompts with 8 or 16 poses now say what happens in how many of them (`Creature.timing`): few for the quick jump and landing, many for floating at the top. Still to be tried in Gemini
+
+**Don't ask Gemini to redraw a sheet in the same chat.** After a redraw, the slime's Attack and Die came out in another style: darker, with other eyes, a near-black outline and bubbles. The creature prompts now have a “Pictures” choice: all five in one chat, or only one action, for a new chat with the design attached. That prompt leaves the project's style out and says to copy the picture. Still to be tried in Gemini
+
+**The export is built** (22 December 2026). “Save the whole character” saves every action together, as they share their size: one PNG per action and one `SpriteFrames` file. The manifest has `animation` and `spriteframes`, for characters only; entries of other types are unchanged. In real Godot 4.8 all 52 frames of the slime matched ArtSuite's, also mirrored, with its feet on the floor. Still to do: try it on a platform set, and with the game's Claude
+
+**Order in the output** (22 December 2026): each type has its own folder and each character its own inside `characters`. The files keep their IDs as names. Packages from before are sorted the next time something is saved or reviewed. Assets leave with their input picture, and a project can be kept or shared as one `.artsuite` file
+
+**The creature test decides what happens next** (December 2026). People look too choppy with so few painted poses, so the export waited for this test. `core/creatures.py` has four simpler kinds, chosen because no legs have to take turns: bouncer, two-legged walker (always drags the same leg), four-legged walker (bounds, with its legs in pairs) and flyer. One prompt per kind makes Gemini draw five pictures in one chat, and ask before each: the design, Idle, Walk, Attack and Die. All have 4 poses, and the same action names for every kind
+- **The bouncer passed** (22 December 2026): I'd use the slime in the game once it is fine-tuned
+- A kind passes if I'd put it in the game next to the other art, after at most two tries per sheet
+- If any kind passes: keep the tools for it, build the export, and mark people as experimental
+- If none pass: move the work to a local branch, take the Animate tab, the player and the Animation prompts out of `main`, and check that it still opens projects that mention characters. Try again when Gemini gets a major update
 
 Suggested order: cut, scale and line up in `core/` with tests; then the tab and player; then export and handoff. Show me the player before starting on the export.
 

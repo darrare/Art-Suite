@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QToolButton,
     QVBoxLayout,
@@ -21,12 +22,14 @@ from PySide6.QtWidgets import (
 )
 
 from core.actions import ACTIONS, Action, own_action
+from core.creatures import CREATURES, POSE_GRIDS
 from core.project import Project
 from core.prompts import (
     BACKGROUND_CHOICES,
     PromptType,
     Wording,
     build_prompt,
+    build_sheet_prompt,
     suggest_style,
     suggest_type_text,
 )
@@ -41,9 +44,20 @@ TYPE_LABELS = {
     PromptType.BAR_FILL: "Bar fill (the coloured part)",
     PromptType.SPRITE: "Sprite (object or scenery)",
     PromptType.SHEET: "Sheet of 16 icons",
-    PromptType.CHARACTER: "Character (start here)",
-    PromptType.ANIMATION: "Character animation",
+    PromptType.BOUNCER: "Bouncer (like a slime)",
+    PromptType.TWO_LEGGED: "Two-legged walker (like a zombie)",
+    PromptType.FOUR_LEGGED: "Four-legged walker (like a wolf)",
+    PromptType.FLYER: "Flyer (like a bat)",
+    PromptType.CHARACTER: "Person: first picture",
+    PromptType.ANIMATION: "Person: one action",
 }
+CREATURE_KINDS = (
+    PromptType.BOUNCER,
+    PromptType.TWO_LEGGED,
+    PromptType.FOUR_LEGGED,
+    PromptType.FLYER,
+)
+MOVING = (*CREATURE_KINDS, PromptType.CHARACTER, PromptType.ANIMATION)
 SUBJECT_HINTS = {
     PromptType.ICON: "a copper ore chunk",
     PromptType.TILE: "mossy cobblestone",
@@ -56,15 +70,38 @@ SUBJECT_HINTS = {
     PromptType.SHEET: "16 different healing and mana potions",
     PromptType.CHARACTER: "a young warrior with a red scarf and a sword",
     PromptType.ANIMATION: "a young warrior (may be left empty)",
+    PromptType.BOUNCER: "a green slime with big eyes",
+    PromptType.TWO_LEGGED: "a rotting zombie in torn trousers",
+    PromptType.FOUR_LEGGED: "a grey wolf with yellow eyes",
+    PromptType.FLYER: "a small purple bat",
 }
+CREATURE_ADVICE = (
+    "Paste this into a new chat. Gemini makes one picture at a time: the creature, Idle, "
+    "Walk, Attack and Die. Answer “yes” to get the next one. Save them under one name, "
+    "such as Slime, SlimeIdle, SlimeWalk, SlimeAttack and SlimeDie, and ArtSuite puts "
+    "them together. For Idle, set “In-between poses” to 3 in the Animate tab.\n\nDon’t "
+    "ask Gemini to redraw a picture: it may change the style, and the next pictures "
+    "follow that. Choose that picture under “Pictures” instead."
+)
+ONE_SHEET_ADVICE = (
+    "Open a new chat, attach the first picture of your creature, and paste this. If you "
+    "don’t like the result, do the same in another new chat instead of asking for "
+    "changes."
+)
 ADVICE = {
+    **dict.fromkeys(CREATURE_KINDS, CREATURE_ADVICE),
+    PromptType.FLYER: (
+        f"{CREATURE_ADVICE}\n\nFor its sheets, untick “Keep the feet steady” in the "
+        "Animate tab, and raise the Speed of Idle in the player to about 10."
+    ),
     PromptType.CHARACTER: (
         "Try this until you like the character. All its animations are made from this "
         "one picture, so keep it."
     ),
     PromptType.ANIMATION: (
         "In Gemini, attach the picture of your character before sending this. Ask for "
-        "one action at a time."
+        "one action at a time. Name the results after the character and the action, such "
+        "as MageIdle and MageRun, and ArtSuite puts them together."
     ),
 }
 
@@ -187,10 +224,22 @@ class PromptPanel(QScrollArea):
         body.setContentsMargins(0, 0, 0, 0)
 
         form = QFormLayout()
+        self.still, self.moving = QRadioButton("Still picture"), QRadioButton("Animation")
+        self.still.setToolTip("Icons, tiles, menu parts and scenery: one picture each.")
+        self.moving.setToolTip(
+            "Creatures and people that move: one picture of them, then a sheet of poses "
+            "for each action."
+        )
+        self.still.setChecked(True)
+        sides = QHBoxLayout()
+        sides.addWidget(self.still)
+        sides.addWidget(self.moving)
+        sides.addStretch()
+        form.addRow("", sides)
         self.type_choice = QComboBox()
         self.type_choice.setToolTip("What kind of image you want this time.")
-        for kind, label in TYPE_LABELS.items():
-            self.type_choice.addItem(label, kind)
+        self._last = {False: PromptType.ICON, True: PromptType.BOUNCER}  # by side
+        self._list_kinds()
         form.addRow("Make", self.type_choice)
         self.subject = QLineEdit()
         self.subject.setToolTip("Describe just the thing itself, in a few words.")
@@ -208,6 +257,24 @@ class PromptPanel(QScrollArea):
         self.own_action.setAcceptDrops(False)
         form.addRow("It", self.own_action)
         self._form = form
+        self.pictures = QComboBox()
+        self.pictures.addItem("All five, one at a time", None)
+        for sheet in CREATURES["bouncer"].sheets:  # every kind has the same actions
+            self.pictures.addItem(f"Only {sheet.label}", sheet.key)
+        self.pictures.setToolTip(
+            "Start with all five. Choose one to make it again, or if Gemini changed the "
+            "style: it goes with the first picture, in a new chat."
+        )
+        form.addRow("Pictures", self.pictures)
+        self.poses = QComboBox()
+        for count in POSE_GRIDS:
+            self.poses.addItem(f"{count} in each action", count)
+        self.poses.setToolTip(
+            "How many poses Gemini draws for Walk, Attack and Die. More look smoother, "
+            "but each is drawn smaller. 16 worked well for a slime. Choose fewer if "
+            "Gemini repeats poses or fine details get lost. Idle always has 4."
+        )
+        form.addRow("Poses", self.poses)
         self.background = QComboBox()
         self.background.setToolTip(
             "The plain colour Gemini is asked to put behind the subject, so it can "
@@ -257,16 +324,38 @@ class PromptPanel(QScrollArea):
             lambda: self.copy_button.setText("Copy prompt")
         )
 
-        self.type_choice.currentIndexChanged.connect(self.refresh)
+        self.moving.toggled.connect(self._side_changed)
+        self.type_choice.currentIndexChanged.connect(self._kind_changed)
         self.subject.textChanged.connect(self._update_result)
         self.action.currentIndexChanged.connect(self.refresh)
         self.own_action.textChanged.connect(self._update_result)
         self.background.currentIndexChanged.connect(self._background_changed)
+        self.poses.currentIndexChanged.connect(self._poses_changed)
+        self.pictures.currentIndexChanged.connect(self.refresh)
         for editor in (self.type_editor, self.style_editor):
             editor.edited.connect(self._update_result)
             editor.edited.connect(self.changed)
         self._fold(False)
         self.set_project(None)
+
+    def _list_kinds(self) -> None:
+        """Offer the kinds of the chosen side, with the last one used selected."""
+        moving = self.moving.isChecked()
+        self.type_choice.blockSignals(True)
+        self.type_choice.clear()
+        for kind, label in TYPE_LABELS.items():
+            if (kind in MOVING) == moving:
+                self.type_choice.addItem(label, kind)
+        self.type_choice.setCurrentIndex(self.type_choice.findData(self._last[moving]))
+        self.type_choice.blockSignals(False)
+
+    def _side_changed(self) -> None:
+        self._list_kinds()
+        self.refresh()
+
+    def _kind_changed(self) -> None:
+        self._last[self.moving.isChecked()] = self.type_choice.currentData()
+        self.refresh()
 
     def _fold(self, shown: bool) -> None:
         """Show or hide the texts that are rarely edited."""
@@ -306,14 +395,22 @@ class PromptPanel(QScrollArea):
         )
         self.background.blockSignals(False)
         self.background.setEnabled(kind is not PromptType.TILE)
+        self.poses.blockSignals(True)
+        self.poses.setCurrentIndex(self.poses.findData(project.prompts.creature_poses))
+        self.poses.blockSignals(False)
+        creature = kind in CREATURE_KINDS
+        self._form.setRowVisible(self.pictures, creature)
+        one = creature and self.pictures.currentData() is not None
+        still = self.pictures.currentData() == "idle"
+        self._form.setRowVisible(self.poses, creature and not still)
         moves = kind is PromptType.ANIMATION
         self._form.setRowVisible(self.action, moves)
         own = moves and self.action.currentData() is None
         self._form.setRowVisible(self.own_action, own)
-        self._advice.setText(ADVICE.get(kind, ""))
+        self._advice.setText(ONE_SHEET_ADVICE if one else ADVICE.get(kind, ""))
         self._advice.setVisible(kind in ADVICE)
         self.type_editor.show_wording(
-            f"Wording for every {kind.value}",
+            f"Wording for every {kind.value.replace('_', ' ')}",
             project.prompts.asset_types[kind.value],
             suggest_type_text(project, kind),
         )
@@ -334,8 +431,14 @@ class PromptPanel(QScrollArea):
         own = self.own_action.text().strip()
         if action is None:
             action = own_action(own or "[say what it does]")
-        self.result.setPlainText(build_prompt(self._project, kind, subject, action))
-        ready, missing = bool(subject.strip()), "Type a subject first."
+        sheet = self.pictures.currentData() if kind in CREATURE_KINDS else None
+        if sheet is None:
+            text = build_prompt(self._project, kind, subject, action)
+        else:
+            text = build_sheet_prompt(self._project, kind, sheet, subject)
+        self.result.setPlainText(text)
+        ready = bool(subject.strip()) or sheet is not None
+        missing = "Type a subject first."
         if kind is PromptType.ANIMATION:  # the attached picture shows the subject
             ready = self.action.currentData() is not None or bool(own)
             missing = "Say what the character does first."
@@ -349,6 +452,12 @@ class PromptPanel(QScrollArea):
     def _background_changed(self) -> None:
         if self._project is not None:
             self._project.prompts.background = self.background.currentData()
+            self._update_result()
+            self.changed.emit()
+
+    def _poses_changed(self) -> None:
+        if self._project is not None:
+            self._project.prompts.creature_poses = self.poses.currentData()
             self._update_result()
             self.changed.emit()
 

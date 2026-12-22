@@ -47,7 +47,8 @@ SIZE_TIPS = {
     "frame": "Menu panels and borders.",
     "button": "The most a button's picture may measure. The game stretches it.",
     "bar": "The most a health bar's picture may measure. The game stretches it.",
-    "sprite": "Characters and objects in the world.",
+    "sprite": "Objects in the world, and characters that don't move.",
+    "character": "How tall a moving character is when it stands.",
 }
 NO_PALETTE, LIMIT, FIXED = range(3)
 
@@ -68,8 +69,15 @@ class SizeEdit(QWidget):
             box.setToolTip(f"{side}. {tip}")
             box.valueChanged.connect(self.size_changed)
         layout.addWidget(self._width, 1)
-        layout.addWidget(QLabel("x"))
+        self._times = QLabel("x")
+        layout.addWidget(self._times)
         layout.addWidget(self._height, 1)
+
+    def set_only_height(self, only: bool) -> None:
+        """Ask only for a height, such as for a character. The width follows it."""
+        self._width.setVisible(not only)
+        self._times.setVisible(not only)
+        self._height.setSuffix(" px tall" if only else " px")
 
     def size_value(self) -> Size:
         """The chosen width and height."""
@@ -134,6 +142,7 @@ class ProjectDialog(QDialog):
         form.addRow("Base unit", self.base_unit)
 
         self.sizes = {kind: SizeEdit(SIZE_TIPS[kind]) for kind in ASSET_TYPES}
+        self.sizes["character"].set_only_height(True)
         for kind, editor in self.sizes.items():
             form.addRow(f"{kind.capitalize()} size", editor)
 

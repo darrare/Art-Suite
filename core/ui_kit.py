@@ -1,15 +1,17 @@
-"""Interface elements made of several pictures, such as buttons and bars.
+"""Assets made of several pictures, such as buttons, bars and characters.
 
 To add an element, add it to ``KINDS`` and to the types in ``core.project``.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
 
+from core.actions import ACTIONS
 from core.export import suggest_name
 from core.frame import Guides, stretch_frame
 from core.resize import Fit, content_box
@@ -22,16 +24,22 @@ class Kind:
     """An element's pictures, the most important first.
 
     ``matched`` pictures replace each other on screen, so they must have the same
-    size, guides and settings.
+    size, guides and settings. ``alike`` ones only share how they are finished. With
+    ``own_parts`` the user can also name a part.
     """
 
     parts: tuple[str, ...]
     matched: bool
+    alike: bool = False
+    own_parts: bool = False
 
 
 KINDS: dict[str, Kind] = {
     "button": Kind(("normal", "hover", "pressed", "disabled"), matched=True),
     "bar": Kind((FRAME, FILL), matched=False),
+    "character": Kind(
+        tuple(action.key for action in ACTIONS), False, alike=True, own_parts=True
+    ),
 }
 _TYPE_WORDS = {
     "btn": "button",
@@ -43,7 +51,9 @@ _TYPE_WORDS = {
     "frame": "frame",
     "panel": "frame",
     "border": "frame",
+    "character": "character",
 }
+_OTHER_TYPES = {"icon", "tile", "terrain", "sprite"}
 _PART_WORDS = {
     "button": {
         "normal": "normal",
@@ -63,6 +73,31 @@ _PART_WORDS = {
         "full": FILL,
         "progress": FILL,
     },
+    "character": {
+        "idle": "idle",
+        "stand": "idle",
+        "standing": "idle",
+        "breathe": "idle",
+        "breathing": "idle",
+        "walk": "walk",
+        "walking": "walk",
+        "run": "run",
+        "running": "run",
+        "jump": "jump",
+        "jumping": "jump",
+        "attack": "attack",
+        "attacking": "attack",
+        "swing": "attack",
+        "strike": "attack",
+        "cast": "cast",
+        "casting": "cast",
+        "hurt": "hurt",
+        "hit": "hurt",
+        "die": "die",
+        "dying": "die",
+        "death": "die",
+        "dead": "die",
+    },
 }
 
 
@@ -80,8 +115,29 @@ def is_matched(asset_type: str) -> bool:
     return asset_type in KINDS and KINDS[asset_type].matched
 
 
+def shares_settings(asset_type: str) -> bool:
+    """Whether the type's pictures are all resized, bordered and coloured alike."""
+    return asset_type in KINDS and (KINDS[asset_type].matched or KINDS[asset_type].alike)
+
+
+def is_part(asset_type: str, part: str) -> bool:
+    """Whether a type can have this part. Types without parts only have an empty one."""
+    kind = KINDS.get(asset_type)
+    if kind is None:
+        return part == ""
+    own = kind.own_parts and re.fullmatch(r"[a-z0-9]+(_[a-z0-9]+)*", part)
+    return part in kind.parts or bool(own)
+
+
+def in_order(asset_type: str, parts: list[str]) -> list[str]:
+    """Parts in their usual order, followed by the user's own."""
+    usual = KINDS[asset_type].parts
+    known = [part for part in usual if part in parts]
+    return known + sorted(part for part in parts if part not in usual)
+
+
 def guess_identity(file_name: str, usual_type: str) -> Identity:
-    """Read a file name such as ``btn_primary_hover.png``.
+    """Read a file name such as ``btn_primary_hover.png`` or ``MageRun.png``.
 
     Names that say nothing get ``usual_type``.
     """
@@ -90,8 +146,18 @@ def guess_identity(file_name: str, usual_type: str) -> Identity:
     found = [_TYPE_WORDS[word] for word in words if word in _TYPE_WORDS]
     # "bar_frame" is a bar, so the types made of parts come first.
     asset_type = next((kind for kind in found if kind in KINDS), None)
+    acts = len(words) > 1 and _part_word("character", words[-1]) is not None
+    if acts and not found and not _OTHER_TYPES & set(words):
+        asset_type = "character"
     asset_type = asset_type or (found[0] if found else usual_type)
     return as_type(asset_type, name)
+
+
+def _part_word(asset_type: str, word: str) -> str | None:
+    """The part that a word means. An action may be numbered, such as ``walk16``."""
+    if asset_type == "character":
+        word = word.rstrip("0123456789")
+    return _PART_WORDS[asset_type].get(word)
 
 
 def as_type(asset_type: str, name: str) -> Identity:
@@ -100,8 +166,9 @@ def as_type(asset_type: str, name: str) -> Identity:
         return Identity(asset_type, name)
     words = name.split("_")
     part = KINDS[asset_type].parts[0]
-    if len(words) > 1 and words[-1] in _PART_WORDS[asset_type]:
-        part = _PART_WORDS[asset_type][words.pop()]
+    if len(words) > 1 and (found := _part_word(asset_type, words[-1])) is not None:
+        part = found
+        words.pop()
     if len(words) > 1:
         words = [w for w in words if w not in ("btn", asset_type)] or words
     return Identity(asset_type, "_".join(words), part)

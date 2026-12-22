@@ -30,15 +30,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.actions import find_action
 from core.background import BackgroundSettings, suggest_colours
+from core.character import AnimationSettings, film_strip
 from core.colour import adjust_colours, measure_look
 from core.export import (
     asset_exists,
     export_assets,
     filter_name,
+    load_manifest,
     make_asset_id,
     remove_assets,
     suggest_name,
+    unwanted_assets,
 )
 from core.frame import BOTH, Guides, as_used, guides_to_fractions
 from core.handoff import update_package
@@ -49,7 +53,9 @@ from core.image_io import (
     list_images,
     load_image,
 )
+from core.keep import Keep
 from core.project import (
+    STRETCHABLE,
     Project,
     ProjectError,
     import_image,
@@ -58,6 +64,12 @@ from core.project import (
     picture_file_name,
     save_project,
 )
+from core.project_file import (
+    SUFFIX,
+    open_project_file,
+    project_file_name,
+    save_project_file,
+)
 from core.prompts import BACKGROUND_COLOURS
 from core.resize import OutputSpec, ResizeSettings, is_pixel_art, output_size
 from core.sheet import Piece, SheetSettings, cell_boxes, guess_grid
@@ -65,6 +77,7 @@ from core.steps import (
     ImageRecord,
     Steps,
     Work,
+    animation_details,
     apply_steps,
     cut_out,
     load_work,
@@ -72,8 +85,10 @@ from core.steps import (
     piece_frames,
     piece_ids,
     apply_set,
+    as_character,
     as_tile,
     extra_background,
+    fit_character,
     fit_terrain,
     fit_tile,
     starting_steps,
@@ -92,8 +107,11 @@ from core.ui_kit import (
     KINDS,
     as_type,
     guess_identity,
+    in_order,
     is_matched,
+    shares_settings,
 )
+from ui.animate_panel import AnimatePanel
 from ui.background_panel import BackgroundPanel
 from ui.batch_dialog import BatchDialog
 from ui.canvas import WHEEL_STEP, Canvas, CellMark
@@ -102,8 +120,9 @@ from ui.export_panel import ExportPanel
 from ui.frame_panel import GUIDES_USED, FramePanel
 from ui.image_strip import ImageStrip
 from ui.level_window import LevelWindow
-from ui.output_dialog import OutputDialog, move_to_recycle_bin
+from ui.output_dialog import OutputDialog, downloads_folder, move_to_recycle_bin
 from ui.panels import CUT, FINISHED, ORIGINAL, PicturePanel
+from ui.player_window import PlayerWindow, action_label
 from ui.project_dialog import ProjectDialog
 from ui.prompt_panel import PromptPanel
 from ui.resize_panel import ResizePanel
@@ -126,10 +145,10 @@ def _dropped_files(mime: QMimeData) -> list[Path]:
     return [Path(url.toLocalFile()) for url in mime.urls() if url.isLocalFile()]
 
 
-STRETCHABLE = ("frame", *KINDS)  # the types that the Frame tab is for
 GEOMETRY_KEY, LAYOUT_KEY = "window/geometry", "window/panels"
 TAB_PADDING = 26  # around the name of a tab
-LAYOUT_VERSION = 2  # raise it when panels are added, renamed or removed
+LAYOUT_VERSION = 3  # raise it when panels are added, renamed or removed
+KEPT_SOURCES = 300_000_000  # bytes of input pictures that stay in memory
 WORKING = "Making the platform pieces. With many pictures this takes a few seconds."
 
 
@@ -143,7 +162,7 @@ class MainWindow(QMainWindow):
         self._image_name: str | None = None
         self.project: Project | None = None
         self._work = Work()
-        self._sources: dict[str, tuple[int, np.ndarray]] = {}  # pictures of one set
+        self._sources = Keep(KEPT_SOURCES)  # input pictures, as (time changed, pixels)
         self._slow_timer = QTimer(self)  # says so when platform pieces take a while
         self._slow_timer.setSingleShot(True)
         self._slow_timer.setInterval(700)
@@ -196,6 +215,9 @@ class MainWindow(QMainWindow):
         tile_dock = self.add_panel("Tile", self.tile_panel)
         self.tile_window = TileWindow(self)
         self.level_window = LevelWindow(self)
+        self.animate_panel = AnimatePanel()
+        animate_dock = self.add_panel("Animate", self.animate_panel)
+        self.player_window = PlayerWindow(self)
         self.true_size = TrueSizeView()
         self._connect_session()
         self.export_panel.details_changed.connect(self._asset_details_changed)
@@ -240,7 +262,8 @@ class MainWindow(QMainWindow):
         self.tabifyDockWidget(self._colour_dock, resize_dock)
         self.tabifyDockWidget(resize_dock, frame_dock)
         self.tabifyDockWidget(frame_dock, tile_dock)
-        self.tabifyDockWidget(tile_dock, export_dock)
+        self.tabifyDockWidget(tile_dock, animate_dock)
+        self.tabifyDockWidget(animate_dock, export_dock)
         self.background_dock.raise_()
         # Background removal is judged at full size, the other tools on the result.
         for dock, stage in (
@@ -250,6 +273,7 @@ class MainWindow(QMainWindow):
             (resize_dock, FINISHED),
             (frame_dock, FINISHED),
             (tile_dock, FINISHED),
+            (animate_dock, FINISHED),
             (export_dock, FINISHED),
         ):
             dock.visibilityChanged.connect(
@@ -258,6 +282,7 @@ class MainWindow(QMainWindow):
             )
         self._sheet_dock, self._frame_dock = sheet_dock, frame_dock
         self._tile_dock, self._save_dock = tile_dock, export_dock
+        self._animate_dock = animate_dock
         self._tab: QDockWidget = self.background_dock  # the tool in front
         self._last_type = ""  # of the image that was open before
         self.resizeDocks(
@@ -313,9 +338,10 @@ class MainWindow(QMainWindow):
     def _show_tabs(self, asset_type: str | None) -> None:
         """Only offer the tools that do something for this type of asset."""
         for dock, useful in (
-            (self._sheet_dock, asset_type != "terrain"),
+            (self._sheet_dock, asset_type not in ("terrain", "character")),
             (self._frame_dock, asset_type in STRETCHABLE),
             (self._tile_dock, asset_type in ("tile", "terrain")),
+            (self._animate_dock, asset_type == "character"),
         ):
             dock.toggleViewAction().setVisible(useful)
             if dock.isHidden() == useful:
@@ -337,6 +363,8 @@ class MainWindow(QMainWindow):
             front = self._frame_dock
         elif asset_type in ("tile", "terrain"):
             front = self._tile_dock
+        elif asset_type == "character":
+            front = self._animate_dock
         else:
             front = self.background_dock
         if not front.isHidden():  # the user may have closed it, and Qt mixes up its
@@ -351,11 +379,16 @@ class MainWindow(QMainWindow):
         if state is None:
             return
         restored = self.restoreState(state, LAYOUT_VERSION)
-        if not restored and self.restoreState(state, 1):  # before the Colour tab
-            restored = True
-            self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self._colour_dock)
-            self.tabifyDockWidget(self.background_dock, self._colour_dock)
-            self._colour_dock.show()
+        for version, newer in (  # tabs that were added after a version
+            (2, (self._animate_dock,)),
+            (1, (self._colour_dock, self._animate_dock)),
+        ):
+            if not restored and self.restoreState(state, version):
+                restored = True
+                for dock in newer:
+                    self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+                    self.tabifyDockWidget(self.background_dock, dock)
+                    dock.show()
         if restored:
             self._show_tabs(None)
             self.side_strip.show()
@@ -427,6 +460,7 @@ class MainWindow(QMainWindow):
         self.tile_panel.test_requested.connect(self._open_tile_test)
         self.tile_panel.pictures_wanted.connect(self._list_pictures)
         self.tile_panel.picture_of = lambda name: self.image_strip.thumbnail(name)
+        self._connect_player()
         self.canvas.guides_moved.connect(self._guides_moved)
         self.canvas.guide_released.connect(self._guide_released)
         self.canvas.image_clicked.connect(panel.image_clicked)
@@ -439,6 +473,66 @@ class MainWindow(QMainWindow):
                 f"The preview couldn't be updated ({problem})."
             )
         )
+
+    def _connect_player(self) -> None:
+        session, panel, player = self.session, self.animate_panel, self.player_window
+
+        def change(animation: AnimationSettings, key: str = "") -> None:
+            session.change(replace(session.steps, animation=animation), key or None)
+
+        panel.settings_changed.connect(change)
+        panel.drag_ended.connect(session.end_merge)
+        panel.grid_changed.connect(self._pose_grid_changed)
+        panel.reset_requested.connect(
+            lambda: session.change(
+                replace(
+                    session.steps,
+                    animation=session.start.animation,
+                    sheet=session.start.sheet,
+                )
+            )
+        )
+        panel.play_requested.connect(self._open_player)
+        panel.pose_selected.connect(player.show_pose)
+        player.pose_shown.connect(panel.select)
+        player.speed_changed.connect(
+            lambda speed: change(replace(session.steps.animation, speed=speed), "speed")
+        )
+        player.speed_released.connect(session.end_merge)
+        player.loops_changed.connect(
+            lambda on: change(replace(session.steps.animation, loops=on))
+        )
+        player.action_chosen.connect(self._open_action)
+
+    def _pose_grid_changed(self, rows: int, columns: int) -> None:
+        """Cut the poses out differently. Cells then have other numbers."""
+        steps = self.session.steps
+        animation = replace(steps.animation, order=None, nudges=())
+        sheet = replace(steps.sheet, rows=rows, columns=columns)
+        self.session.change(replace(steps, sheet=sheet, animation=animation), "grid")
+
+    def _open_player(self) -> None:
+        self.player_window.show()
+        self.player_window.raise_()
+
+    def _open_action(self, action: str) -> None:
+        """Open the picture of another action of the same character."""
+        names = self._members(self._image_name or "").get(action)
+        if names and action != self._record().part:
+            self._image_chosen(self.project.input_folder / names[0])
+
+    def _show_character(self) -> None:
+        """Bring the Animate panel and the player up to date."""
+        spec, pieces = self.session.spec, self.session.pieces
+        character = pieces[0].character if pieces else None
+        if not spec.is_character:
+            self.player_window.hide()
+            return
+        self.animate_panel.show_character(character, spec.action)
+        if character is None:
+            self.player_window.hide()
+        else:
+            self.player_window.show_character(character, spec.action)
 
     def _background_changed(self, settings: BackgroundSettings, key: str) -> None:
         self.session.change(
@@ -470,6 +564,9 @@ class MainWindow(QMainWindow):
             self.canvas.set_cells([])
             return
         height, width = source.shape[:2]
+        if self.session.spec.is_character:
+            self.canvas.set_cells(self._pose_marks(width, height))
+            return
         pieces = {piece.number: piece for piece in self.session.pieces}
         marks = []
         for number, box in enumerate(cell_boxes(sheet, width, height), start=1):
@@ -481,6 +578,21 @@ class MainWindow(QMainWindow):
                 colour = CELL_EMPTY
             marks.append(CellMark(box, number, colour))
         self.canvas.set_cells(marks)
+
+    def _pose_marks(self, width: int, height: int) -> list[CellMark]:
+        """The cells of a sheet of poses, and which of them are played."""
+        pieces, action = self.session.pieces, self.session.spec.action
+        character = pieces[0].character if pieces else None
+        mine = character.animation(action) if character else None
+        cut = {p.number for p in mine.sheet.poses if p.is_cut} if mine else set()
+        marks = []
+        boxes = cell_boxes(self.session.steps.sheet, width, height)
+        for number, box in enumerate(boxes, start=1):
+            colour = CELL_EMPTY
+            if mine and number in mine.order:
+                colour = CELL_CUT if number in cut else CELL_FULL
+            marks.append(CellMark(box, number, colour))
+        return marks
 
     def _show_guides(self) -> None:
         """Draw a frame's guides, or the part used for a tile, ready to drag."""
@@ -620,6 +732,7 @@ class MainWindow(QMainWindow):
         self.tile_panel.show_settings(
             steps.tile, self.session.spec, steps.sheet.enabled
         )
+        self.animate_panel.show_settings(steps.animation, steps.sheet)
         self.resize_panel.show_sheet_hint(self._is_sheet and not steps.sheet.enabled)
         if self.session.source is not None:
             height, width = self.session.source.shape[:2]
@@ -629,7 +742,8 @@ class MainWindow(QMainWindow):
                 left, top, right, bottom = cell_boxes(steps.sheet, width, height)[0]
                 width, height = right - left, bottom - top
             spec = self.session.spec
-            fixed = not (spec.is_frame or spec.is_tile or spec.is_terrain)
+            depends = (spec.is_frame, spec.is_tile, spec.is_terrain, spec.is_character)
+            fixed = not any(depends)
             if fixed:  # the others' size depends on the shape
                 self.export_panel.set_output(
                     output_size(steps.resize, spec, (width, height)), cells
@@ -649,7 +763,7 @@ class MainWindow(QMainWindow):
             self._update_record(
                 replace(record, steps=self.session.steps, touched=touched)
             )
-            if touched and is_matched(record.asset_type):
+            if touched and shares_settings(record.asset_type):
                 self._share_settings()
         self.image_strip.mark(*self._image_marks())
 
@@ -681,6 +795,7 @@ class MainWindow(QMainWindow):
         self._show_cells()
         self._show_frame()
         self._show_tile()
+        self._show_character()
         self._show_guides()
         found = [piece for piece in self.session.pieces if piece.pixels is not None]
         spec = self.session.spec
@@ -688,12 +803,17 @@ class MainWindow(QMainWindow):
             height, width = found[0].pixels.shape[:2]
             cells = len(self.session.pieces) if self.session.steps.sheet.enabled else 0
             self.export_panel.set_output((width, height), cells)
+        if spec.is_character and found and found[0].character:
+            self.export_panel.set_output(found[0].character.size, 0)
 
     def _in_game(self) -> np.ndarray | None:
         """What to show at in-game size: platform pieces only make sense together."""
         pieces = self.session.pieces
         if self.session.spec.is_terrain and pieces and pieces[0].terrain:
             return build_level(pieces[0].terrain, np.ones((2, 3)))
+        if pieces and pieces[0].character:
+            mine = pieces[0].character.animation(self.session.spec.action)
+            return mine.frames[mine.order[0]]
         return self.session.result
 
     def _show_pixels(self) -> None:
@@ -727,6 +847,10 @@ class MainWindow(QMainWindow):
             if not before.touched:
                 # Nothing has been set by hand, so use what suits the new type.
                 self.session.open(source, start, None, self._spec())
+            elif "character" in (asset_type, before.asset_type):
+                self.session.set_spec(self._spec())
+                if new_type:
+                    self.session.change(as_character(self.session.steps, start))
             elif {asset_type, before.asset_type} & set(KINDS):
                 # Sizes and guides for one kind of element don't suit another.
                 self.session.set_spec(self._spec())
@@ -765,9 +889,7 @@ class MainWindow(QMainWindow):
             same = suggest_name(record.asset_name) == suggest_name(mine.asset_name)
             if record.asset_type == mine.asset_type and same:
                 found.setdefault(record.part, []).append(path.name)
-        return {
-            part: found[part] for part in KINDS[mine.asset_type].parts if part in found
-        }
+        return {part: found[part] for part in in_order(mine.asset_type, list(found))}
 
     def _gather_set(self, record: ImageRecord) -> None:
         """Give images named like the rest of this set the same type."""
@@ -775,6 +897,8 @@ class MainWindow(QMainWindow):
             other = self._work.images.get(path.name)
             if path.name == self._image_name or other is None or other.exported_ids:
                 continue
+            if other.asset_type == record.asset_type:
+                continue  # it already belongs, and has settings of its own
             guess = guess_identity(path.name, "")
             same = guess.name == suggest_name(record.asset_name)
             if guess.asset_type == record.asset_type and same:
@@ -799,7 +923,7 @@ class MainWindow(QMainWindow):
         """Starting steps for an image, following the rest of its set."""
         record = self._record_for(image_name)
         start = self._starting_steps(rgba, record.asset_type, record.part)
-        if is_matched(record.asset_type):
+        if shares_settings(record.asset_type):
             for names in self._members(image_name).values():
                 for name in names:
                     other = self._work.images.get(name)
@@ -808,15 +932,19 @@ class MainWindow(QMainWindow):
         return start
 
     def _source(self, image_name: str) -> np.ndarray:
-        """An input image, kept while its set is being worked on."""
+        """An input image, kept in memory until its file changes.
+
+        Finished work is remembered for exactly this copy.
+        """
         path = self.project.input_folder / image_name
         try:
             changed = path.stat().st_mtime_ns
         except OSError:
             changed = 0
-        kept = self._sources.get(image_name)
+        kept = self._sources.get(path)
         if kept is None or kept[0] != changed:
-            self._sources[image_name] = kept = (changed, load_image(path))
+            kept = (changed, load_image(path))
+            self._sources.put(path, kept)
         return kept[1]
 
     def _steps_for(self, image_name: str, rgba: np.ndarray) -> Steps:
@@ -827,7 +955,7 @@ class MainWindow(QMainWindow):
         is_sheet = self._is_sheet
         steps = record.steps if record.touched else self._start_for(image_name, rgba)
         self._is_sheet = is_sheet  # this is about the open image only
-        if is_matched(record.asset_type) and self._image_name:
+        if shares_settings(record.asset_type) and self._image_name:
             mine = self._record()
             if (mine.asset_type, suggest_name(mine.asset_name)) == (
                 record.asset_type,
@@ -843,8 +971,10 @@ class MainWindow(QMainWindow):
         if self.project and name and record.asset_type == "terrain":
             self._relate_platforms()
             return
+        if self.project and name and record.asset_type == "character":
+            self._relate_actions(name, record)
+            return
         if self.project is None or name is None or record.asset_type not in KINDS:
-            self._sources.clear()
             self.export_panel.show_set("")
             self.session.set_related(Related())
             return
@@ -871,9 +1001,43 @@ class MainWindow(QMainWindow):
         except ImageLoadError as error:
             self.statusBar().showMessage(str(error), 8000)
             others, partner, index = [], None, 0
-        self._sources = {n: v for n, v in self._sources.items() if n in used.values()}
         self.session.set_related(Related(tuple(others), index, partner))
         self.export_panel.show_set(self._describe_set(members, record))
+
+    def _relate_actions(self, name: str, record: ImageRecord) -> None:
+        """Hand the preview the character's other actions, so that all fit together."""
+        members = self._members(name)
+        cast = []
+        for part, names in members.items():
+            if part == record.part:
+                continue
+            try:
+                rgba = self._source(names[0])
+            except ImageLoadError as error:
+                self.statusBar().showMessage(str(error), 8000)
+                continue
+            cast.append((part, rgba, self._steps_for(names[0], rgba)))
+        self.session.set_related(Related(cast=tuple(cast)))
+        self.export_panel.show_set(self._describe_actions(members))
+
+    def _describe_actions(self, members: dict[str, list[str]]) -> str:
+        labels = [action_label(part) for part in members]
+        text = f"Actions of this character: {', '.join(labels)}."
+        if len(members) > 1:
+            text += " They share their size, sharpening, border and colours."
+        else:
+            text += (
+                " Give its other sheets the same name, such as MageWalk and MageRun, and "
+                "they are found by themselves."
+            )
+        for part, names in members.items():
+            if len(names) > 1:
+                text += (
+                    f"\n\nMore than one picture is marked “{action_label(part)}”: "
+                    f"{', '.join(names)}. Only one can be used, so change the Action of "
+                    "the others."
+                )
+        return text
 
     def _relate_platforms(self) -> None:
         """Hand the preview the extra pictures that platform pieces are made from."""
@@ -889,7 +1053,6 @@ class MainWindow(QMainWindow):
             own = other.steps.background if other and other.touched else None
             main = self.session.steps.background
             extra.append((name, (rgba, extra_background(rgba, own, main))))
-        self._sources = {n: v for n, v in self._sources.items() if n in self._extra}
         self.export_panel.show_set("")
         self.session.set_related(Related(extra=tuple(extra)))
 
@@ -906,7 +1069,7 @@ class MainWindow(QMainWindow):
             return
         # The pictures of one button already change together.
         mine = {self._image_name}
-        if is_matched(self._record().asset_type):
+        if shares_settings(self._record().asset_type):
             for names in self._members(self._image_name).values():
                 mine.update(names)
         names = [path.name for path in list_images(self.project.input_folder)]
@@ -993,6 +1156,72 @@ class MainWindow(QMainWindow):
             ]
         )
 
+    def _save_character(self, image_name: str) -> list[str]:
+        """Save every action of a character together, as they share their size."""
+        members, title = self._members(image_name), "Couldn't save the character"
+        for part, names in members.items():
+            if len(names) > 1:
+                QMessageBox.warning(
+                    self,
+                    title,
+                    f"More than one picture is marked “{action_label(part)}”: "
+                    f"{', '.join(names)}. Change the Action of one of them at the top "
+                    "right, or move it out of the input folder.",
+                )
+                return []
+        pieces = self.session.final_pieces()
+        character = pieces[0].character if pieces else None
+        jobs, empty = [], []
+        try:
+            for part, (name,) in members.items():
+                moves = character.animation(part) if character else None
+                if moves is None:
+                    empty.append(name)
+                    continue
+                piece = Piece(film_strip(moves), character=character)
+                jobs.append((name, [piece], self._steps_for(name, self._source(name))))
+        except ImageLoadError as error:
+            QMessageBox.warning(self, title, str(error))
+            return []
+        if empty:
+            QMessageBox.warning(
+                self,
+                title,
+                f"No poses were found in {', '.join(empty)}. Open it and check the "
+                "Background and Animate tabs.",
+            )
+            return []
+        saved = self._store(jobs)
+        if saved:
+            self._offer_old_actions(image_name, saved)
+        return saved
+
+    def _offer_old_actions(self, image_name: str, saved: list[str]) -> None:
+        """Offer to delete saved actions that the character no longer has."""
+        record = self._record_for(image_name)
+        name = make_asset_id(record.asset_type, record.asset_name)
+        try:
+            entries = load_manifest(self.project)["assets"]
+            old = [i for i, e in entries.items() if e.get("set") == name]
+            old = [i for i in old if i not in saved]
+            if not old:
+                return
+            answer = QMessageBox.question(
+                self,
+                "Delete old actions?",
+                f"These were saved for {name} before, but it has no pictures for them "
+                f"now:\n\n{chr(10).join(old)}\n\nDelete them from the output? They go "
+                "to the Recycle Bin. If you keep them, the character may jump or change "
+                "size when they play.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                remove_assets(self.project, old, move_to_recycle_bin)
+                update_package(self.project)
+        except ProjectError as error:
+            QMessageBox.warning(self, "Couldn't delete", str(error))
+
     def _export(self) -> None:
         if self.project is None or self._image_name is None:
             self.statusBar().showMessage(
@@ -1000,7 +1229,9 @@ class MainWindow(QMainWindow):
             )
             return
         record, steps = self._record(), self.session.steps
-        if is_matched(record.asset_type) and not steps.sheet.enabled:
+        if record.asset_type == "character":
+            saved = self._save_character(self._image_name)
+        elif is_matched(record.asset_type) and not steps.sheet.enabled:
             saved = self._save_set(self._image_name)
         else:
             pieces = self.session.final_pieces()
@@ -1015,7 +1246,11 @@ class MainWindow(QMainWindow):
             if record.asset_type not in (*KINDS, "terrain"):
                 self._work.last_type = record.asset_type
         self._refresh_images()
-        if len(saved) == 1:
+        if record.asset_type == "character":
+            name = make_asset_id(record.asset_type, record.asset_name)
+            actions = "1 action" if len(saved) == 1 else f"{len(saved)} actions"
+            text = f"Saved {name} with {actions}"
+        elif len(saved) == 1:
             text = f"Saved {saved[0]}.png"
         else:
             text = f"Saved {len(saved)} assets, {saved[0]} to {saved[-1]},"
@@ -1058,6 +1293,15 @@ class MainWindow(QMainWindow):
                         details[asset_id] |= {"set": element, "part": record.part}
                 if spec.is_terrain:
                     details[ids[image_name][0]] |= terrain_details(pieces[0])
+                if spec.is_character:
+                    character = pieces[0].character
+                    details[base] |= animation_details(character, record.part)
+                    moves = character.animation(record.part)
+                    cut += [
+                        f"{action_label(record.part)} {number}"
+                        for number in sorted(set(moves.order))
+                        if moves.sheet.pose(number).is_cut
+                    ]
                 if len(pieces) == 1 and pieces[0].opening is not None:
                     sides = ("left", "top", "right", "bottom")
                     area = dict(zip(sides, pieces[0].opening, strict=True))
@@ -1122,9 +1366,36 @@ class MainWindow(QMainWindow):
         except ProjectError as error:
             QMessageBox.warning(self, "Couldn't delete", str(error))
 
+    def _offer_unknown_assets(self) -> None:
+        """Offer to delete saved assets that no input picture is known for."""
+        known = {i for r in self._work.images.values() for i in r.exported_ids}
+        try:
+            unknown = unwanted_assets(self.project, known)
+            if not unknown:
+                return
+            shown = "\n".join(unknown[:12]) + ("\n..." if len(unknown) > 12 else "")
+            answer = QMessageBox.question(
+                self,
+                "Delete assets without a picture?",
+                f"ArtSuite doesn't know of a picture in the input folder that these "
+                f"were made from:\n\n{shown}\n\nDelete them from the output? They go to "
+                "the Recycle Bin.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                remove_assets(self.project, unknown, move_to_recycle_bin)
+                update_package(self.project)
+        except ProjectError as error:
+            QMessageBox.warning(self, "Couldn't delete", str(error))
+
     def _review_output(self) -> None:
         if self.project is None:
             self.statusBar().showMessage("Open a project first.", 8000)
+            return
+        self._clean_output()
+        self._offer_unknown_assets()
+        if not self._save_now():  # a published zip holds the project as it was saved
             return
         try:
             dialog = OutputDialog(self.project, self)
@@ -1208,13 +1479,16 @@ class MainWindow(QMainWindow):
         if not others:
             self.statusBar().showMessage("There are no other images here yet.", 8000)
             return
-        dialog = BatchDialog(self._image_name, others, self)
+        # A character is saved as a whole, from one of its own pictures.
+        may_save = self._record().asset_type != "character"
+        dialog = BatchDialog(self._image_name, others, self, may_save)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._apply_to(dialog.chosen(), dialog.save_too.isChecked())
 
     def _apply_to(self, names: list[str], save_too: bool) -> None:
         """Copy the open image's steps to others, and optionally save them."""
         steps, asset_type = self.session.steps, self._record().asset_type
+        save_too = save_too and asset_type != "character"
         progress = QProgressDialog("", "Stop", 0, len(names), self)
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.setMinimumDuration(500)
@@ -1236,6 +1510,8 @@ class MainWindow(QMainWindow):
                 record = replace(
                     record, asset_type=asset_type, asset_name=who.name, part=who.part
                 )
+            if asset_type == "character":
+                adapted = self._fit_poses(adapted, rgba, record.part)
             self._work.images[name] = replace(record, steps=adapted, touched=True)
             self._save_soon()
             done += 1
@@ -1285,9 +1561,13 @@ class MainWindow(QMainWindow):
         self._work = work
         self._settings.setValue(LAST_PROJECT, project.folder.name)
         self._close_image()
+        self._sources.clear()
+        self.session.forget()
         self.prompt_panel.set_project(project)
+        self._clean_output()
         self._refresh_images()
         self._edit_project_action.setEnabled(True)
+        self._save_file_action.setEnabled(True)
         self._update_title()
 
     def _close_image(self) -> None:
@@ -1301,6 +1581,8 @@ class MainWindow(QMainWindow):
         self.sheet_panel.setEnabled(False)
         self.frame_panel.set_active(False)
         self.tile_panel.set_active(False)
+        self.animate_panel.set_active(False)
+        self.player_window.hide()
         self.tile_window.hide()
         self.level_window.hide()
         self.stretch_window.hide()
@@ -1318,6 +1600,54 @@ class MainWindow(QMainWindow):
         dialog = ProjectDialog(self._projects_root, parent=self)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.project:
             self._use_project(dialog.project, Work())
+
+    def _save_project_file(self) -> None:
+        """Put the whole project in one file, to keep or to give to somebody."""
+        if self.project is None or not self._save_now():
+            return
+        chosen, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save the whole project as one file",
+            str(downloads_folder() / project_file_name(self.project)),
+            f"ArtSuite project (*{SUFFIX})",
+        )
+        if not chosen:
+            return
+        try:
+            save_project_file(self.project, Path(chosen))
+        except ProjectError as error:
+            QMessageBox.warning(self, "Couldn't save the project file", str(error))
+            return
+        self.statusBar().showMessage(
+            f"Saved the whole project in {chosen}, with its pictures and settings.",
+            12000,
+        )
+
+    def _choose_project_file(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open a project file, or a zip that ArtSuite published",
+            str(downloads_folder()),
+            f"ArtSuite projects (*{SUFFIX} *.zip)",
+        )
+        if chosen:
+            self.open_project_file(Path(chosen))
+
+    def open_project_file(self, path: Path) -> bool:
+        """Add the project in a file to the others, and open it."""
+        if not self._save_now():
+            return False
+        try:
+            folder = open_project_file(path, self._projects_root)
+        except ProjectError as error:
+            QMessageBox.warning(self, "Couldn't open that file", str(error))
+            return False
+        if not self.open_project(folder):
+            return False
+        self.statusBar().showMessage(
+            f"Added {path.name} to your projects as “{self.project.name}”.", 12000
+        )
+        return True
 
     def _edit_project(self) -> None:
         if self.project is None:
@@ -1380,10 +1710,15 @@ class MainWindow(QMainWindow):
         With a project open, the image is copied into its input folder first.
         """
         try:
-            rgba = load_image(path)
-            self._last_folder = path.parent
-            if self.project is not None:
-                path = import_image(self.project, path)
+            folder = path.parent
+            if self.project is None:
+                rgba = load_image(path)
+            else:
+                if path.parent != self.project.input_folder:
+                    load_image(path)  # to find out that it is a picture
+                    path = import_image(self.project, path)
+                rgba = self._source(path.name)
+            self._last_folder = folder
         except (ImageLoadError, ProjectError) as error:
             QMessageBox.warning(self, "Couldn't open that file", str(error))
             return False
@@ -1408,6 +1743,7 @@ class MainWindow(QMainWindow):
         self.sheet_panel.setEnabled(True)
         self.frame_panel.set_active(True)
         self.tile_panel.set_active(True)
+        self.animate_panel.set_active(True)
         steps = record.steps if record.touched else None
         self.session.open(rgba, start, steps, self._spec())
         self._relate()
@@ -1415,6 +1751,7 @@ class MainWindow(QMainWindow):
         self._refresh_images()
         self.view_panel.show_image(path.name, width, height, has_transparency(rgba))
         self._update_title()
+        self.session.show_kept()
         self.statusBar().showMessage(
             f"Opened {path.name} from {self.project.name}'s input folder."
             if self.project
@@ -1495,7 +1832,9 @@ class MainWindow(QMainWindow):
             "Bin. ArtSuite forgets the settings you chose for it."
         )
         if record is not None and record.exported_ids:
-            text += " Assets already saved from it stay in the output."
+            ids = record.exported_ids
+            what = ids[0] if len(ids) == 1 else f"{len(ids)} assets, {ids[0]} to {ids[-1]}"
+            text += f"\n\nWhat was saved from it goes there too: {what}."
         answer = QMessageBox.question(
             self,
             "Delete this image?",
@@ -1514,10 +1853,49 @@ class MainWindow(QMainWindow):
             return
         if path.name == self._image_name:
             self._close_image()
+        self._clean_output()
         self._work.images.pop(path.name, None)
         self._save_soon()
         self._refresh_images()
         self.statusBar().showMessage(f"Moved {path.name} to the Recycle Bin.", 8000)
+
+    def _clean_output(self) -> None:
+        """Remove saved assets whose input picture is gone, so they aren't sent.
+
+        They go to the Recycle Bin. A picture may have been removed in File Explorer.
+        Assets that no picture is known for are left alone here, because the note of
+        where they came from may be what is missing.
+        """
+        if self.project is None or not self.project.input_folder.is_dir():
+            return  # nothing can be concluded if the folder isn't there
+        here = {path.name for path in list_images(self.project.input_folder)}
+        records = self._work.images
+        wanted = {i for n in here if n in records for i in records[n].exported_ids}
+        known = {i for record in records.values() for i in record.exported_ids}
+        try:
+            unwanted = [i for i in unwanted_assets(self.project, wanted) if i in known]
+            removed = []
+            if unwanted:
+                removed = remove_assets(self.project, unwanted, move_to_recycle_bin)
+                update_package(self.project)
+            saved = set(load_manifest(self.project)["assets"])
+        except ProjectError as error:
+            self.statusBar().showMessage(str(error), 12000)
+            return
+        for name, record in list(records.items()):  # nor claim what isn't there
+            kept = tuple(i for i in record.exported_ids if i in saved)
+            if kept != record.exported_ids:
+                records[name] = replace(record, exported_ids=kept)
+                self._save_soon()
+        if removed:
+            what = removed[0] if len(removed) == 1 else f"{len(removed)} saved assets"
+            one = len(removed) == 1
+            self.statusBar().showMessage(
+                f"Moved {what} from the output to the Recycle Bin, because the "
+                f"picture{'' if one else 's'} {'it was' if one else 'they were'} made "
+                f"from {'is' if one else 'are'} no longer in the input folder.",
+                15000,
+            )
 
     def _refresh_images(self) -> None:
         """Bring the image strip up to date with the project's input folder."""
@@ -1543,6 +1921,7 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
         # Notice files added in File Explorer when coming back to the app.
         if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self._clean_output()
             self._refresh_images()
 
     def _starting_resize(self) -> ResizeSettings:
@@ -1567,9 +1946,18 @@ class MainWindow(QMainWindow):
             sharpen = 0 if self.project.is_pixel_art else PAINTED_SHARPEN
             usual = starting_steps(asset_type, part, sharpen)
         steps = start_from(usual, colours, grid)
+        if asset_type == "character":
+            self._is_sheet = False  # it isn't cut into separate assets
+            return self._fit_poses(steps, rgba, part)
         if asset_type == "terrain":
             return fit_terrain(steps, rgba)
         return fit_tile(steps, rgba) if asset_type == "tile" else steps
+
+    def _fit_poses(self, steps: Steps, rgba: np.ndarray, action: str) -> Steps:
+        """Adapt steps to the poses on a sheet, or else to what the prompt asks for."""
+        known = find_action(action)
+        usual = (known.rows, known.columns) if known else (2, 3)
+        return fit_character(steps, rgba, *usual)
 
     def _found_colours(self, rgba: np.ndarray) -> tuple[str, ...]:
         """The background colour the prompt asked for, if this image has it."""
@@ -1638,6 +2026,20 @@ class MainWindow(QMainWindow):
         )
         self._open_project_menu = self._project_menu.addMenu("&Open project")
         self._open_project_menu.aboutToShow.connect(self._list_projects)
+        self._add_action(
+            self._project_menu,
+            "Open project &file...",
+            QKeySequence(),
+            self._choose_project_file,
+        )
+        self._save_file_action = self._add_action(
+            self._project_menu,
+            "&Save as project file...",
+            QKeySequence(),
+            self._save_project_file,
+        )
+        self._save_file_action.setEnabled(False)
+        self._project_menu.addSeparator()
         self._edit_project_action = self._add_action(
             self._project_menu,
             "Project &settings...",
@@ -1706,6 +2108,9 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, lambda: self._open_dropped(files))
 
     def _open_dropped(self, files: list[Path]) -> None:
+        if files[0].suffix.lower() in (SUFFIX, ".zip"):
+            self.open_project_file(files[0])
+            return
         if not self.open_image(files[0]) or len(files) == 1:
             return
         if self.project is None:

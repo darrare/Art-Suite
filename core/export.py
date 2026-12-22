@@ -8,13 +8,14 @@ Manifest layout, version 1 (``output/ui_manifest.json``)::
       "assets": {
         "ui_frame_wood": {
           "type": "frame",
-          "file": "assets/ui_frame_wood.png",
+          "file": "assets/frames/ui_frame_wood.png",   # in a folder for its type
           "width": 256,
           "height": 256,
           "filter": "linear",              # or "nearest", which pixel art needs
           "description": "Oak menu border",   # the asset's name, until the user
                                            # writes something better
-          "stylebox": "assets/ui_frame_wood.tres",   # frames with "frame" only
+          "stylebox": "assets/frames/ui_frame_wood.tres",   # frames with
+                                           # "frame" only
           "frame": {                       # frames with 9-slice margins only
             "margins": {"left", "top", "right", "bottom"},   # exported pixels
             "horizontal": "stretch",       # or "tile" or "tile_fit"
@@ -36,9 +37,23 @@ Manifest layout, version 1 (``output/ui_manifest.json``)::
             "surface": {"left", "top", "right", "bottom"}   # how far from each open
                                            # side of a piece the solid ground starts
           },
-          "tileset": "assets/terrain_grass.tres",   # platform pieces only
-          "set": "ui_button_play",         # buttons and bars: the element, and
-          "part": "hover",                 # which of its pictures this is
+          "tileset": "assets/platforms/terrain_grass.tres",   # platform pieces only
+          "animation": {                   # characters only: one action. The picture
+            "frame_width": 384,            # holds its poses in rows, all of this size
+            "frame_height": 288,           # and with the feet at the same spot
+            "columns": 10,
+            "pictures": 16,
+            "frames": [0, 1, 2, 1],        # which picture to show when, from 0
+            "speed": 16.0,                 # frames per second
+            "loops": true,
+            "feet": {"x": 192, "y": 280},  # the spot in a pose that is on the ground
+            "body": {"width", "height"}    # of the character itself when it stands
+          },
+          "spriteframes": "assets/characters/slime/character_slime.tres",
+                                           # characters only: one file for all the
+                                           # actions. Each character has a folder
+          "set": "ui_button_play",         # buttons, bars and characters: the element,
+          "part": "hover",                 # and which of its pictures this is
           "fill_area": {"left", "top", "right", "bottom"}   # frames of bars only:
                                            # where the fill goes, from each edge
         }
@@ -75,6 +90,20 @@ ASSET_PREFIXES: dict[str, str] = {
     "button": "ui_button_",
     "bar": "ui_bar_",
     "sprite": "sprite_",
+    "character": "character_",
+}
+
+
+# Where each type is saved, inside ``assets``. A character also has its own folder.
+ASSET_FOLDERS: dict[str, str] = {
+    "icon": "icons",
+    "tile": "tiles",
+    "terrain": "platforms",
+    "frame": "frames",
+    "button": "buttons",
+    "bar": "bars",
+    "sprite": "sprites",
+    "character": "characters",
 }
 
 
@@ -124,6 +153,8 @@ class OutputItem:
     description: str = ""
     is_padded: bool = False
     tile: tuple[int, int] | None = None  # the size of one tile of platform pieces
+    pose: tuple[int, int] | None = None  # the size of one pose of a character
+    frames: int = 0  # how many a character's action has
 
 
 def _snake_case(text: str) -> str:
@@ -135,6 +166,11 @@ def _snake_case(text: str) -> str:
 def suggest_name(file_name: str) -> str:
     """A starting asset name for an image file, such as ``ore_chunks``."""
     return _snake_case(Path(file_name).stem)
+
+
+def suggest_part(text: str) -> str:
+    """What the user calls a part, in the form that IDs use. May be empty."""
+    return _snake_case(text)[:32].strip("_")
 
 
 def make_asset_id(asset_type: str, name: str) -> str:
@@ -191,7 +227,9 @@ def load_manifest(project: Project) -> dict[str, Any]:
         newer = data["manifest_version"] > MANIFEST_VERSION
         if not isinstance(data["assets"], dict):
             raise ValueError("assets must be an object")
-    except (OSError, ValueError, TypeError, KeyError) as error:
+        for asset_id, entry in data["assets"].items():
+            asset_file(asset_id, entry)  # IDs become file names, so they must be plain
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         raise ProjectError(
             f"The list of exported assets is damaged, so nothing was saved. The "
             f"file is {path}."
@@ -238,16 +276,57 @@ def project_info(project: Project) -> dict[str, Any]:
     }
 
 
-def asset_path(project: Project, asset_id: str) -> Path:
-    """Where an asset's PNG is saved."""
-    return project.output_folder / "assets" / f"{asset_id}.png"
+def asset_folder(asset_type: str, element: str = "") -> str:
+    """The folder of an asset, inside the package. ``element`` is a character's ID."""
+    folder = f"assets/{ASSET_FOLDERS[asset_type]}"
+    if asset_type == "character" and element:
+        folder += f"/{element.removeprefix(ASSET_PREFIXES[asset_type])}"
+    return folder
+
+
+def asset_file(asset_id: str, entry: dict[str, Any]) -> str:
+    """Where an asset's PNG belongs, inside the package.
+
+    Raises:
+        ValueError: if its ID or its set can't be part of a file name.
+    """
+    element = entry.get("set", "")
+    if not all(re.fullmatch(r"[a-z0-9_]+", i) for i in (asset_id, element or "none")):
+        raise ValueError("not an asset ID")
+    return f"{asset_folder(entry['type'], element)}/{asset_id}.png"
+
+
+def asset_path(project: Project, asset_id: str, entry: dict[str, Any]) -> Path:
+    """Where an asset's PNG is saved. ``entry`` is what the manifest says about it."""
+    return project.output_folder / asset_file(asset_id, entry)
+
+
+def sort_into_folders(project: Project, entries: dict[str, dict[str, Any]]) -> None:
+    """Move pictures to the folder of their type, and say so in their entries.
+
+    They used to be all together in ``assets``.
+
+    Raises:
+        OSError: if one can't be moved.
+    """
+    for asset_id, entry in entries.items():
+        old = project.output_folder / "assets" / f"{asset_id}.png"
+        path = asset_path(project, asset_id, entry)
+        if old.is_file() and not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(old, path)
+        entry["file"] = asset_file(asset_id, entry)
+
+
+def _pictures(project: Project) -> list[Path]:
+    """Every PNG among the saved assets, listed or not."""
+    return sorted((project.output_folder / "assets").rglob("*.png"))
 
 
 def asset_exists(project: Project, asset_id: str) -> bool:
     """Whether exporting this ID would replace something."""
-    return (
-        asset_id in load_manifest(project)["assets"]
-        or asset_path(project, asset_id).exists()
+    return asset_id in load_manifest(project)["assets"] or any(
+        path.stem == asset_id for path in _pictures(project)
     )
 
 
@@ -258,15 +337,15 @@ def list_output(project: Project) -> list[OutputItem]:
         ProjectError: if the manifest is damaged.
     """
     entries = load_manifest(project)["assets"]
-    folder = project.output_folder / "assets"
-    on_disk = {path.stem for path in folder.glob("*.png")} if folder.is_dir() else set()
+    listed_paths = {i: asset_path(project, i, e) for i, e in entries.items()}
+    strays = [p for p in _pictures(project) if p not in listed_paths.values()]
+    found = [*listed_paths.items(), *((path.stem, path) for path in strays)]
     items = []
-    for asset_id in sorted(set(entries) | on_disk):
-        path = asset_path(project, asset_id)
-        entry = entries.get(asset_id)
+    for asset_id, path in sorted(found):
+        entry = None if path in strays else entries[asset_id]
         kind = entry.get("type") if entry else None
         size, padded = None, False
-        if asset_id in on_disk:
+        if path.exists():
             try:
                 with Image.open(path) as picture:
                     size = picture.size
@@ -279,8 +358,16 @@ def list_output(project: Project) -> list[OutputItem]:
         tile = None
         if entry is not None and "terrain" in entry:
             tile = (entry["terrain"]["tile_width"], entry["terrain"]["tile_height"])
+        pose, frames = None, 0
+        if entry is not None and "animation" in entry:
+            moves = entry["animation"]
+            pose = (moves["frame_width"], moves["frame_height"])
+            frames = len(moves["frames"])
+        listed = entry is not None
         items.append(
-            OutputItem(asset_id, path, kind, size, entry is not None, text, padded, tile)
+            OutputItem(
+                asset_id, path, kind, size, listed, text, padded, tile, pose, frames
+            )
         )
     return items
 
@@ -306,15 +393,27 @@ def remove_assets(
         ProjectError: if the manifest can't be read or written.
     """
     manifest = load_manifest(project)
-    removed = []
+    entries, removed = manifest["assets"], []
+    every = _pictures(project)
     for asset_id in asset_ids:
-        path = asset_path(project, asset_id)
-        if not path.exists() or discard(path):
+        paths = {path for path in every if path.stem == asset_id}
+        if all([discard(path) for path in paths]):
             removed.append(asset_id)
-            manifest["assets"].pop(asset_id, None)
+            entries.pop(asset_id, None)
     if removed and (project.output_folder / MANIFEST_FILE).exists():
         save_manifest(project, manifest)
     return removed
+
+
+def unwanted_assets(project: Project, wanted: set[str]) -> list[str]:
+    """The IDs of everything in the output that isn't in ``wanted``.
+
+    Raises:
+        ProjectError: if the manifest is damaged.
+    """
+    there = set(load_manifest(project)["assets"])
+    there |= {path.stem for path in _pictures(project)}
+    return sorted(there - wanted)
 
 
 def export_asset(
@@ -367,7 +466,7 @@ def export_assets(
         description = entries.get(asset_id, {}).get("description")
         entries[asset_id] = {
             "type": asset_type,
-            "file": f"assets/{asset_id}.png",
+            "file": "",  # known once ``details`` say what it is part of
             "width": rgba.shape[1],
             "height": rgba.shape[0],
             "filter": filter_name(project.is_pixel_art),  # unless in ``details``
@@ -378,6 +477,7 @@ def export_assets(
             entries[asset_id]["tile"] = asdict(tile)
         entry = entries[asset_id]
         entry.update((details or {}).get(asset_id, {}))
+        entry["file"] = asset_file(asset_id, entry)
         name = default_description(asset_id, entry, (names or {}).get(asset_id, ""))
         # The same words with other capitals are the name as typed before.
         if not description or _snake_case(description) == _snake_case(name):
@@ -389,9 +489,9 @@ def export_assets(
     manifest_path = project.output_folder / MANIFEST_FILE
     parts: list[tuple[Path, Path]] = []
     try:
-        (project.output_folder / "assets").mkdir(parents=True, exist_ok=True)
         for asset_id, rgba in assets:
-            path = asset_path(project, asset_id)
+            path = asset_path(project, asset_id, entries[asset_id])
+            path.parent.mkdir(parents=True, exist_ok=True)
             parts.append((path.with_suffix(".png.tmp"), path))
             Image.fromarray(rgba).save(parts[-1][0], format="PNG")
         parts.append((manifest_path.with_suffix(".json.tmp"), manifest_path))

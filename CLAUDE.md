@@ -95,7 +95,9 @@ This is what a game project receives. The Claude reading it knows nothing about 
 
 ```text
 output/
-├── assets/           # PNGs, plus .tres files where useful
+├── assets/           # PNGs, plus .tres files where useful, in a folder per type
+│   ├── icons/  tiles/  platforms/  frames/  buttons/  bars/  sprites/
+│   └── characters/<name>/
 ├── ui_manifest.json  # exact data for every asset
 ├── ASSETS.md         # how to use these assets in Godot
 └── PROMPTS.md        # example prompts I can paste to that Claude
@@ -107,6 +109,8 @@ output/
 - `PROMPTS.md` uses the real asset IDs from this export.
 - Both `.md` files are generated from the manifest and project settings, so they can't drift from the files. Re-exporting updates them without dropping other assets.
 - Never overwrite the game project's own `CLAUDE.md`.
+- An asset goes to the Recycle Bin when the input picture it was made from is gone.
+- A published zip also holds a project file (`<name>.artsuite`, see `core/project_file.py`): the untouched input pictures and all settings, so the project can be opened again. It may come from somebody else, so trust nothing in it. "Send to game" leaves it out.
 - Ask before changing the manifest schema once a game reads it.
 
 ## UI
@@ -117,7 +121,8 @@ output/
 
 ## Checking your work
 
-- Run `pytest` after changing `core/`. Test with small synthetic images where the correct pixels are known.
+- After each ordinary change run only the basic set: `pytest -m "not slow"`, plus the window checks of the area that changed. Run the full set (`pytest` and every window check) only after a major change: a finished phase or feature, a change to code that many tools share, or before a commit.
+- Test with small synthetic images where the correct pixels are known.
 - Confirm `python main.py` launches without errors before calling a task done.
 - Tests can't judge how something looks. Save a sample result and look at it, and tell me what to try by hand.
 

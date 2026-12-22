@@ -21,7 +21,19 @@ class Action:
     loops: bool
     poses: tuple[str, ...]
     note: str = ""
+    speed: int = 10  # poses per second, to begin with
+    strides: bool = False  # the second row is the first with the other leg
 
+
+# Both legs look the same, so without this Gemini draws one step twice.
+STRIDES = (
+    "NEAR is the leg closer to the viewer: it is drawn in front of the other one, in its "
+    "normal colours. FAR is the leg behind it: it is partly hidden, and clearly darker. "
+    "The top row is a step with one leg, and the bottom row is the same step with the "
+    "other leg. So the body in each pose of the bottom row is the same as in the pose "
+    "above it, but the darker leg now does what the normal leg did, and the other way "
+    "round. No two poses are the same."
+)
 
 ACTIONS: tuple[Action, ...] = (
     Action(
@@ -38,35 +50,35 @@ ACTIONS: tuple[Action, ...] = (
             "Breathing out: the chest and shoulders sink again.",
         ),
         "The differences are small, and the feet don't move at all.",
+        speed=3,
     ),
     Action(
         "walk",
         "Walk",
         "walks at a steady pace",
-        4,
+        3,
         2,
         True,
         (
-            "The NEAR leg reaches forward and its heel touches the ground. The far leg "
-            "is stretched out behind.",
-            "The near foot is flat and carries the weight, with the knee bent. The body "
-            "is at its lowest.",
-            "The near leg is straight under the body. The far leg swings past it, with "
-            "the knee bent.",
-            "The body is at its highest, on the toes of the near foot. The far knee is "
-            "lifted in front.",
-            "The FAR leg reaches forward and its heel touches the ground. The near leg "
-            "is stretched out behind.",
-            "The far foot is flat and carries the weight, with the knee bent. The body "
-            "is at its lowest.",
-            "The far leg is straight under the body. The near leg swings past it, with "
-            "the knee bent.",
-            "The body is at its highest, on the toes of the far foot. The near knee is "
-            "lifted in front.",
+            "A long step: the NEAR leg reaches forward to the right, with its heel on "
+            "the ground. The FAR leg slants back to the left, on its toes.",
+            "The NEAR leg stands straight under the body, with its foot flat. The FAR "
+            "leg passes behind it, with the knee bent and the foot lifted.",
+            "The NEAR leg slants back to the left, and its heel comes off the ground. "
+            "The FAR leg swings forward to the right, with its foot just above the "
+            "ground.",
+            "A long step: the FAR leg reaches forward to the right, with its heel on "
+            "the ground. The NEAR leg slants back to the left, on its toes.",
+            "The FAR leg stands straight under the body, with its foot flat. The NEAR "
+            "leg passes in front of it, with the knee bent and the foot lifted.",
+            "The FAR leg slants back to the left, and its heel comes off the ground. "
+            "The NEAR leg swings forward to the right, with its foot just above the "
+            "ground.",
         ),
-        "The near leg is the one closest to the viewer. Poses 5 to 8 are not copies of "
-        "poses 1 to 4, because the other leg is in front. An empty hand swings against "
-        "the legs.",
+        "An empty hand swings against the legs. A hand that holds something stays "
+        "almost still.",
+        speed=8,
+        strides=True,
     ),
     Action(
         "run",
@@ -76,19 +88,23 @@ ACTIONS: tuple[Action, ...] = (
         2,
         True,
         (
-            "The NEAR foot lands under the body, with the knee bent. The far leg is "
-            "folded up behind.",
-            "The near leg pushes off, stretched out behind. The far knee is high in "
-            "front.",
-            "Both feet are off the ground, with the far leg reaching forward.",
-            "The FAR foot lands under the body, with the knee bent. The near leg is "
-            "folded up behind.",
-            "The far leg pushes off, stretched out behind. The near knee is high in "
-            "front.",
-            "Both feet are off the ground, with the near leg reaching forward.",
+            "Lands on the NEAR foot, right under the body, with that knee bent. The FAR "
+            "leg is folded up behind, to the left.",
+            "Pushes off: the NEAR leg is stretched out behind to the left, with only its "
+            "toes on the ground. The FAR knee is high in front, to the right.",
+            "Flies: both feet are clearly off the ground. The FAR leg reaches forward to "
+            "the right, and the NEAR leg trails behind to the left.",
+            "Lands on the FAR foot, right under the body, with that knee bent. The NEAR "
+            "leg is folded up behind, to the left.",
+            "Pushes off: the FAR leg is stretched out behind to the left, with only its "
+            "toes on the ground. The NEAR knee is high in front, to the right.",
+            "Flies: both feet are clearly off the ground. The NEAR leg reaches forward "
+            "to the right, and the FAR leg trails behind to the left.",
         ),
-        "The near leg is the one closest to the viewer. Poses 4 to 6 are not copies of "
-        "poses 1 to 3, because the legs have changed places.",
+        "In the two flying poses the feet are higher than in the rest of the row, and "
+        "the head is not lower.",
+        speed=12,
+        strides=True,
     ),
     Action(
         "jump",
@@ -107,6 +123,7 @@ ACTIONS: tuple[Action, ...] = (
         ),
         "The game itself moves the character up, so draw every pose in the middle of "
         "its cell and not higher up.",
+        speed=8,
     ),
     Action(
         "attack",
@@ -127,6 +144,26 @@ ACTIONS: tuple[Action, ...] = (
         "The weapon keeps the same length and shape, and stays inside its own cell.",
     ),
     Action(
+        "cast",
+        "Cast a spell (quick)",
+        "casts a quick spell, with the staff it holds or else with an open hand",
+        3,
+        2,
+        False,
+        (
+            "Stands ready.",
+            "Starts leaning the staff forward. The hand moves forward slightly and tilts "
+            "just a bit.",
+            "The staff and hand go forward just a little more.",
+            "The staff and hand reach the farthest they will.",
+            "The staff and hand start moving back to the original position.",
+            "Straightens up again, almost standing ready.",
+        ),
+        "The feet stay where they are. The staff keeps the same length and shape, and "
+        "stays inside its own cell.",
+        speed=12,
+    ),
+    Action(
         "hurt",
         "Get hurt",
         "is hit from the front and recovers",
@@ -139,6 +176,7 @@ ACTIONS: tuple[Action, ...] = (
             "Leans back as far as it goes, with the eyes shut.",
             "Finds its balance again.",
         ),
+        speed=8,
     ),
     Action(
         "die",
@@ -156,8 +194,15 @@ ACTIONS: tuple[Action, ...] = (
             "Lies still on the ground.",
         ),
         "It lies at the same height as its feet stood. No blood.",
+        speed=7,
     ),
 )
+
+
+def find_action(key: str) -> Action | None:
+    """One of ``ACTIONS``, or None for an action in the user's own words."""
+    return next((action for action in ACTIONS if action.key == key), None)
+
 
 def own_action(text: str) -> Action:
     """An action in the user's own words, such as "drinks a potion"."""
@@ -172,6 +217,8 @@ def describe_action(action: Action) -> str:
         f"arrangement of {action.columns} columns and {action.rows} rows, played from "
         "left to right and then the next row."
     ]
+    if action.strides:
+        parts.append(STRIDES)
     if action.poses:
         parts.append(
             "\n".join(f"{i}. {pose}" for i, pose in enumerate(action.poses, start=1))
@@ -183,7 +230,10 @@ def describe_action(action: Action) -> str:
         )
     ending = [action.note] if action.note else []
     if action.loops:
-        ending.append("It repeats, so the last pose leads back into the first.")
+        ending.append(
+            "It repeats, so the last pose leads back into the first without being a copy "
+            "of it."
+        )
     if ending:
         parts.append(" ".join(ending))
     return "\n\n".join(parts)

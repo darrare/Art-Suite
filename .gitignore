@@ -5,3 +5,6 @@ __pycache__/
 # Your own games stay on your computer
 projects/*
 !projects/.gitkeep
+
+# Whole projects in one file, which hold the original pictures
+*.artsuite

@@ -21,16 +21,18 @@ from PIL import Image
 
 from core.export import (
     MANIFEST_FILE,
-    asset_path,
+    asset_folder,
     default_description,
     filter_name,
     load_manifest,
     project_info,
     save_manifest,
+    sort_into_folders,
 )
 from core.frame import BOTH, TALL, TILE, TILE_FIT, WIDE, smallest_size
 from core.project import ASSET_TYPES, TERRAIN_SHEET, Project, ProjectError
 from core.terrain import LAYOUT, ground_shape
+from core.ui_kit import in_order
 
 GAME_FOLDER = "artsuite"  # the package's folder inside a Godot project
 GAME_PATH = f"res://{GAME_FOLDER}"
@@ -73,34 +75,49 @@ def update_package(project: Project) -> None:
     entries: Entries = manifest["assets"]
     texts: dict[Path, str] = {}
     folder = project.output_folder / "assets"
+    try:
+        sort_into_folders(project, entries)
+    except OSError as error:
+        raise ProjectError(
+            f"The saved pictures couldn't be sorted into folders: {error.strerror}."
+        ) from error
     for asset_id, entry in entries.items():
+        beside = entry["file"].removesuffix(".png") + ".tres"
         if not entry.get("description"):
             entry["description"] = default_description(asset_id, entry)
         # Saved before single images could be pixel art, so it follows the project.
         entry.setdefault("filter", filter_name(project.is_pixel_art))
         if "frame" in entry:
             entry["frame"]["center_is_empty"] = _center_is_empty(
-                asset_path(project, asset_id), entry
+                project.output_folder / entry["file"], entry
             )
-            entry["stylebox"] = f"assets/{asset_id}.tres"
-            texts[folder / f"{asset_id}.tres"] = stylebox_text(asset_id, entry)
+            entry["stylebox"] = beside
+            texts[project.output_folder / beside] = stylebox_text(asset_id, entry)
         else:
             entry.pop("stylebox", None)
         if "terrain" in entry:
-            entry["tileset"] = f"assets/{asset_id}.tres"
-            texts[folder / f"{asset_id}.tres"] = tileset_text(asset_id, entry)
+            entry["tileset"] = beside
+            texts[project.output_folder / beside] = tileset_text(asset_id, entry)
         else:
             entry.pop("tileset", None)
+    for name, actions in _characters(entries).items():
+        file = f"{asset_folder('character', name)}/{name}.tres"
+        for entry in actions.values():
+            entries[entry["id"]]["spriteframes"] = file
+        texts[project.output_folder / file] = spriteframes_text(actions)
     texts[project.output_folder / ASSETS_FILE] = assets_text(manifest)
     texts[project.output_folder / PROMPTS_FILE] = prompts_text(manifest)
     save_manifest(project, manifest)
     try:
         for path, text in texts.items():
             _write(path, text)
-        for pattern in ("ui_*.tres", "terrain_*.tres"):
-            for old in folder.glob(pattern):  # generated for a removed asset
+        for pattern in ("ui_*.tres", "terrain_*.tres", "character_*.tres"):
+            for old in list(folder.rglob(pattern)):  # generated for a removed asset
                 if old not in texts:
                     old.unlink()
+        for old in sorted(folder.rglob("*"), reverse=True):  # the deepest first
+            if old.is_dir() and not any(old.iterdir()):
+                old.rmdir()
     except OSError as error:
         raise ProjectError(
             f"The instructions for the game couldn't be written: {error.strerror}."
@@ -270,6 +287,50 @@ def tileset_text(asset_id: str, entry: dict[str, Any]) -> str:
     )
 
 
+def _characters(entries: Entries) -> dict[str, Entries]:
+    """The actions of each character by name, in their usual order."""
+    moving = {i: e for i, e in entries.items() if "animation" in e}
+    return {
+        name: {part: parts[part] for part in in_order("character", list(parts))}
+        for name, parts in _sets(moving).items()
+    }
+
+
+def spriteframes_text(actions: Entries) -> str:
+    """A Godot ``SpriteFrames`` resource with every action of a character."""
+    pictures, regions, animations = [], [], []
+    for number, (action, entry) in enumerate(actions.items(), start=1):
+        moves = entry["animation"]
+        wide, tall = moves["frame_width"], moves["frame_height"]
+        pictures.append(
+            f'[ext_resource type="Texture2D" path="{GAME_PATH}/{entry["file"]}" '
+            f'id="{number}"]'
+        )
+        for index in range(moves["pictures"]):
+            row, column = divmod(index, moves["columns"])
+            regions.append(
+                f'[sub_resource type="AtlasTexture" id="{action}_{index}"]\n'
+                f'atlas = ExtResource("{number}")\n'
+                f"region = Rect2({column * wide}, {row * tall}, {wide}, {tall})"
+            )
+        frames = ", ".join(
+            f'{{\n"duration": 1.0,\n"texture": SubResource("{action}_{index}")\n}}'
+            for index in moves["frames"]
+        )
+        animations.append(
+            f'{{\n"frames": [{frames}],\n"loop": {json.dumps(moves["loops"])},\n'
+            f'"name": &"{action}",\n"speed": {float(moves["speed"])}\n}}'
+        )
+    steps = len(pictures) + len(regions) + 1
+    return (
+        f'[gd_resource type="SpriteFrames" load_steps={steps} format=3]\n\n'
+        + "\n".join(pictures)
+        + "\n\n"
+        + "\n\n".join(regions)
+        + f"\n\n[resource]\nanimations = [{', '.join(animations)}]\n"
+    )
+
+
 def assets_text(manifest: dict[str, Any]) -> str:
     """Instructions for using the assets, for a reader who has only the package."""
     info, entries = manifest["project"], manifest["assets"]
@@ -283,8 +344,9 @@ def assets_text(manifest: dict[str, Any]) -> str:
         "any of it. It was generated by ArtSuite, the tool the game's owner uses to "
         "prepare art, and **everything in this folder is replaced on the next "
         "export**, so never edit or add files here.",
-        "- `assets/`: the pictures, plus a `.tres` file for each stretchable frame "
-        "(a style) and each set of platform pieces (a `TileSet`)\n"
+        "- `assets/`: the pictures, in a folder for each type, plus a `.tres` file for each stretchable frame "
+        "(a style), each set of platform pieces (a `TileSet`) and each character (its "
+        "animations)\n"
         f"- `{MANIFEST_FILE}`: the same facts as below, as exact data\n"
         f"- `{PROMPTS_FILE}`: example requests for the owner to paste to you",
         "## Before you start",
@@ -379,13 +441,19 @@ def _cell(entry: dict[str, Any]) -> str:
     return text or NO_DESCRIPTION
 
 
+def _place(entries: Entries) -> str:
+    """Where to find the assets of one type."""
+    kind = next(iter(entries.values()))["type"]
+    return f"{GAME_PATH}/{asset_folder(kind)}/<ID>"
+
+
 def _table(entries: Entries) -> str:
     rows = ["| ID | What it shows | Size |", "|---|---|---|"]
     rows += [
         f"| `{asset_id}` | {_cell(entry)} | {entry['width']}x{entry['height']} |"
         for asset_id, entry in entries.items()
     ]
-    return "\n".join(rows) + f"\n\nEach one is `{GAME_PATH}/assets/<ID>.png`."
+    return "\n".join(rows) + f"\n\nEach one is `{_place(entries)}.png`."
 
 
 def _example(entries: Entries) -> tuple[str, dict[str, Any]]:
@@ -506,8 +574,8 @@ ground.set_cells_terrain_connect(cells, 0, 0)
         "replaced on the next export.",
         "Different sets don't blend into each other. Use one `TileMapLayer` per set.",
         "\n".join(rows)
-        + f"\n\nEach one is `{GAME_PATH}/assets/<ID>.png`, with its tile set in "
-        f"`{GAME_PATH}/assets/<ID>.tres`.",
+        + f"\n\nEach one is `{_place(entries)}.png`, with its tile set in "
+        f"`{_place(entries)}.tres`.",
     ]
 
 
@@ -556,7 +624,7 @@ add_child(strip)
         "surface, so look at the picture and put the shape's top edge a little below "
         "the picture's.",
         _seams(entries),
-        "\n".join(rows) + f"\n\nEach one is `{GAME_PATH}/assets/<ID>.png`.",
+        "\n".join(rows) + f"\n\nEach one is `{_place(entries)}.png`.",
     ]
 
 
@@ -615,7 +683,7 @@ add_child(frame)
             "When wider | When taller | Smallest size | Middle |\n"
             "|---|---|---|---|---|---|---|---|\n"
             + "\n".join(_frame_row(i, e) for i, e in stretchy.items())
-            + f"\n\nEach one is `{GAME_PATH}/assets/<ID>.png`, with its style in "
+            + f"\n\nEach one is `{_place(entries)}.png`, with its style in "
             "`<ID>.tres`.",
         ]
     if fixed:
@@ -693,7 +761,7 @@ add_child(button)
                 f"{_cell(entry)} | {entry['width']}x{entry['height']} | {least} |"
             )
     text.append(
-        "\n".join(rows) + f"\n\nEach one is `{GAME_PATH}/assets/<ID>.png`, with its "
+        "\n".join(rows) + f"\n\nEach one is `{_place(entries)}.png`, with its "
         "style in `<ID>.tres`."
     )
     return text
@@ -742,7 +810,7 @@ def _bars(entries: Entries, pixel: bool) -> list[str]:
             f"{entry['width']}x{entry['height']} | {margins} | {area} | {middle} | "
             f"{least} |"
         )
-    text.append("\n".join(rows) + f"\n\nEach one is `{GAME_PATH}/assets/<ID>.png`.")
+    text.append("\n".join(rows) + f"\n\nEach one is `{_place(entries)}.png`.")
     return text
 
 
@@ -832,8 +900,8 @@ def _sprites(entries: Entries, pixel: bool) -> list[str]:
     extra = _filter_line("sprite", entry, pixel)
     return [
         "## Sprites",
-        "Characters and objects in the world. Each is a single still picture, not an "
-        "animation. Show one with a `Sprite2D`:",
+        "Objects in the world, and characters that don't move. Each is a single still "
+        "picture, not an animation. Show one with a `Sprite2D`:",
         f"""```gdscript
 var sprite := Sprite2D.new()
 sprite.texture = load("{GAME_PATH}/{entry['file']}"){extra}
@@ -846,6 +914,82 @@ add_child(sprite)
     ]
 
 
+def _moving(entries: Entries, pixel: bool) -> list[str]:
+    characters = _characters(entries)
+    name, actions = next(iter(characters.items()))
+    first, entry = next(iter(actions.items()))
+    feet = entry["animation"]["feet"]
+    extra = _filter_line("sprite", entry, pixel)
+    ending = [a for a, e in actions.items() if not e["animation"]["loops"]]
+    parts = [
+        "## Characters",
+        "Characters that move. Each has **one ready-made `SpriteFrames` file** with all "
+        "its animations, including their speed and whether they repeat. Show it with an "
+        "`AnimatedSprite2D`:",
+        f"""```gdscript
+var sprite := AnimatedSprite2D.new()
+sprite.sprite_frames = load("{GAME_PATH}/{entry['spriteframes']}"){extra}
+sprite.centered = false
+sprite.offset = Vector2({-feet['x']}, {-feet['y']})
+add_child(sprite)
+sprite.play("{first}")
+```""",
+        "- **Always set `centered` and `offset` like this**, with the character's own "
+        "offset from its table. The node's position is then the spot on the ground "
+        "between its feet, in every animation. For a `CharacterBody2D`, keep the sprite "
+        "at `Vector2.ZERO` and put the bottom of the collision shape at `y = 0`.\n"
+        "- They face **right**. To face left, set `sprite.flip_h = true`. Nothing else "
+        "has to change.\n"
+        "- The animations play on the spot, so the game's code moves the character. "
+        "Match its speed to the steps or hops, or it seems to slide.\n"
+        "- Base the collision shape on the size of the character itself, given with its "
+        "table. The frames are larger, to leave room for the widest pose.\n"
+        "- To change the pace, set `sprite.speed_scale`. Don't edit the `.tres` file, "
+        "which is replaced on the next export.\n"
+        "- Frames count from 0. To do something at a certain moment, such as when an "
+        "attack lands, open the PNG to find the pose, then check `sprite.frame` in the "
+        "`frame_changed` signal. The PNG holds the poses in rows, from left to right, "
+        "and `frames` in the manifest says which of them each frame shows.",
+    ]
+    if ending:
+        one = next((action for action in ending if action != "die"), ending[0])
+        parts += [
+            "Animations that play **once** stop on their last frame, and then "
+            "`animation_finished` is emitted. Use it to go on, or to remove a character "
+            "that died:",
+            f"""```gdscript
+sprite.play("{one}")
+await sprite.animation_finished
+sprite.play("{first}")
+```""",
+        ]
+    for name, actions in characters.items():
+        first = next(iter(actions.values()))
+        moves = first["animation"]
+        body, feet = moves["body"], moves["feet"]
+        rows = [
+            "| Animation | Picture | Frames | Per second | Lasts | Plays |",
+            "|---|---|---|---|---|---|",
+        ]
+        for action, one in actions.items():
+            data = one["animation"]
+            count, speed = len(data["frames"]), data["speed"]
+            rows.append(
+                f"| `{action}` | `{one['id']}` | {count} | {speed:g} | "
+                f"{count / speed:.2f} s | {'repeats' if data['loops'] else 'once'} |"
+            )
+        parts += [
+            f"### `{name}`",
+            f"{_cell(first)}. Animations: `{GAME_PATH}/{first['spriteframes']}`. Offset: "
+            f"`Vector2({-feet['x']}, {-feet['y']})`. The pictures are next to that file. "
+            "When it stands, the character "
+            f"itself is {body['width']}x{body['height']}. Each frame is "
+            f"{moves['frame_width']}x{moves['frame_height']}.",
+            "\n".join(rows),
+        ]
+    return parts
+
+
 _SECTIONS: dict[str, Callable[[Entries, bool], list[str]]] = {
     "icon": _icons,
     "tile": _tiles,
@@ -854,6 +998,7 @@ _SECTIONS: dict[str, Callable[[Entries, bool], list[str]]] = {
     "button": _buttons,
     "bar": _bars,
     "sprite": _sprites,
+    "character": _moving,
 }
 
 
@@ -937,6 +1082,18 @@ def prompts_text(manifest: dict[str, Any]) -> str:
                 "reusable scene, standing on the ground.",
             )
         )
+    for name, actions in _characters(by_type["character"]).items():
+        names = ", ".join(f"`{action}`" for action in actions)
+        prompts.append(
+            (
+                f"Add {name.removeprefix('character_').replace('_', ' ')}",
+                f"{start} Make a reusable scene for the character `{name}`, which has "
+                f"the animations {names}. Then make a test scene with a floor where I "
+                "can try it: the arrow keys move it and turn it around, and a key for "
+                "each other animation plays that one. Its feet should stay on the "
+                "floor.",
+            )
+        )
     fields = {i: e for i, e in by_type["tile"].items() if _repeats(e) == BOTH}
     ground = {i: e for i, e in by_type["tile"].items() if _repeats(e) == WIDE}
     if fields:
@@ -972,7 +1129,10 @@ def prompts_text(manifest: dict[str, Any]) -> str:
             "After sending new or changed art",
             f"I updated the art in {GAME_FOLDER}/. Read {GAME_FOLDER}/{ASSETS_FILE} "
             "again and import the new files. Then check that every asset the game "
-            "uses is still listed there, and tell me about any that aren't.",
+            "uses is still listed there, at the same path. If one has moved to another "
+            "folder, use the new path. Tell me about any that aren't listed any more, "
+            f"and about pictures in {GAME_FOLDER}/assets/ that aren't listed, so that I "
+            "can delete them.",
         )
     )
     parts = [
@@ -1017,7 +1177,7 @@ def package_files(project: Project) -> dict[str, Path]:
         raise ProjectError("Nothing has been saved yet, so there is nothing to send.")
     names = [MANIFEST_FILE, ASSETS_FILE, PROMPTS_FILE]
     for entry in entries.values():
-        names += [entry[key] for key in ("file", "stylebox", "tileset") if key in entry]
+        names += [entry[key] for key in ("file", "stylebox", "tileset", "spriteframes") if key in entry]
     files = {name: project.output_folder / name for name in names}
     missing = [Path(name).stem for name, path in files.items() if not path.is_file()]
     if missing:
@@ -1028,18 +1188,26 @@ def package_files(project: Project) -> dict[str, Path]:
     return files
 
 
-def publish_zip(project: Project, target: Path) -> int:
+def publish_zip(
+    project: Project,
+    target: Path,
+    beside: Callable[[], dict[str, bytes]] = dict,
+) -> int:
     """Zip the package and return how many assets it holds.
+
+    ``beside`` makes other files to put next to the package's folder, by name.
 
     Raises:
         ProjectError: if the package isn't complete or the zip can't be written.
     """
-    files = package_files(project)
+    files, others = package_files(project), beside()
     part = target.with_name(target.name + ".tmp")
     try:
         with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as archive:
             for name, path in files.items():
                 archive.write(path, f"{GAME_FOLDER}/{name}")
+            for name, data in others.items():
+                archive.writestr(name, data)
         os.replace(part, target)
     except OSError as error:
         part.unlink(missing_ok=True)
@@ -1076,8 +1244,8 @@ def plan_send(project: Project, game: Path) -> SendPlan:
             else:
                 replaced.append(name)
         found = [
-            f"assets/{path.name}"
-            for path in sorted((target / "assets").glob("*"))
+            path.relative_to(target).as_posix()
+            for path in sorted((target / "assets").rglob("*"))
             if path.suffix in (".png", ".tres")
         ]
     except OSError as error:

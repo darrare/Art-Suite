@@ -29,7 +29,6 @@ from core.handoff import (
     MAX_DESCRIPTION,
     SendPlan,
     plan_send,
-    publish_zip,
     send_to_game,
     set_description,
     update_package,
@@ -37,10 +36,17 @@ from core.handoff import (
 )
 from core.image_io import ImageLoadError, load_thumbnail
 from core.project import Project, ProjectError, is_usual_size, save_project
+from core.project_file import project_file_name, publish_with_project
 from ui.canvas import array_to_pixmap
 
 THUMBNAIL = 96
 ITEM_ROLE = Qt.ItemDataRole.UserRole
+
+
+def downloads_folder() -> Path:
+    """Where files to give to others are suggested to go."""
+    places = QStandardPaths.StandardLocation
+    return Path(QStandardPaths.writableLocation(places.DownloadLocation))
 
 
 def move_to_recycle_bin(path: Path) -> bool:
@@ -158,8 +164,9 @@ class OutputDialog(QDialog):
         close.clicked.connect(self.accept)
         self.publish_button = QPushButton("Publish zip...")
         self.publish_button.setToolTip(
-            "Packs the pictures and instructions into one zip file. Unpack it in "
-            "your game's main folder."
+            "Packs the pictures and instructions into one zip file, to unpack in your "
+            "game's main folder. The whole ArtSuite project is in it too, so you or a "
+            "friend can open it here later."
         )
         self.publish_button.clicked.connect(self._publish)
         self.send_button = QPushButton("Send to game...")
@@ -209,6 +216,9 @@ class OutputDialog(QDialog):
     def _label(self, item: QListWidgetItem, entry: OutputItem) -> None:
         problem = describe_problem(self._project, entry)
         size = f"{entry.size[0]} x {entry.size[1]}" if entry.size else "missing"
+        if entry.size and entry.pose:
+            count = f"{entry.frames} frame{'' if entry.frames == 1 else 's'}"
+            size = f"{count}, {entry.pose[0]} x {entry.pose[1]}"
         about = entry.description
         if len(about) > 24:
             about = about[:23] + "…"
@@ -252,7 +262,7 @@ class OutputDialog(QDialog):
         square.fill(QColor(72, 72, 78))
         if entry.size is not None:
             try:
-                picture = array_to_pixmap(load_thumbnail(entry.path, THUMBNAIL))
+                picture = array_to_pixmap(load_thumbnail(entry.path, THUMBNAIL, entry.pose))
             except ImageLoadError:
                 return square
             painter = QPainter(square)
@@ -347,19 +357,16 @@ class OutputDialog(QDialog):
     def _publish(self) -> None:
         if not self._may_deliver():
             return
-        downloads = QStandardPaths.writableLocation(
-            QStandardPaths.StandardLocation.DownloadLocation
-        )
         chosen, _ = QFileDialog.getSaveFileName(
             self,
             "Publish the art as a zip file",
-            str(Path(downloads) / zip_name(self._project)),
+            str(downloads_folder() / zip_name(self._project)),
             "Zip file (*.zip)",
         )
         if not chosen:
             return
         try:
-            count = publish_zip(self._project, Path(chosen))
+            count = publish_with_project(self._project, Path(chosen))
         except ProjectError as error:
             QMessageBox.warning(self, "Couldn't publish", str(error))
             return
@@ -369,7 +376,10 @@ class OutputDialog(QDialog):
             f"{count} assets and their instructions are in:\n{chosen}\n\nUnpack it in "
             f"your game's main folder, so that the {GAME_FOLDER} folder sits next to "
             f"project.godot. Then open {GAME_FOLDER}\\PROMPTS.md for prompts to paste "
-            "to that Claude.",
+            f"to that Claude.\n\nIt also holds {project_file_name(self._project)}: this "
+            "whole project, with your original pictures and all settings. Open the zip "
+            "or that file in ArtSuite with Project > Open project file. The game "
+            "doesn't need it.",
         )
 
     def _send(self) -> None:
