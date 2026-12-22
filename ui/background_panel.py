@@ -31,12 +31,12 @@ MODE_HINTS = {
 
 
 class LabelledSlider(QWidget):
-    """A 0-100 slider with a plain name and its value."""
+    """A slider up to 100 with a plain name and its value."""
 
     value_changed = Signal(int)
     released = Signal()
 
-    def __init__(self, title: str, tip: str) -> None:
+    def __init__(self, title: str, tip: str, least: int = 0) -> None:
         super().__init__()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -48,7 +48,7 @@ class LabelledSlider(QWidget):
         header.addWidget(self._value)
         layout.addLayout(header)
         self.slider = QSlider(Qt.Orientation.Horizontal)
-        self.slider.setRange(0, 100)
+        self.slider.setRange(least, 100)
         self.slider.setPageStep(5)
         self.slider.valueChanged.connect(self._changed)
         self.slider.sliderReleased.connect(self.released)

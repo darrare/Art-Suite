@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 
 from core.background import BackgroundSettings, remove_background
+from core.colour import MOST, ColourSettings, Look, adjust_colours, measure_look
 from core.export import FrameData, Margins, TileData, make_asset_id
 from core.frame import (
     BOTH,
@@ -69,6 +70,7 @@ class Steps:
     outline: OutlineSettings = field(default_factory=OutlineSettings)
     frame: FrameSettings = field(default_factory=FrameSettings)
     tile: TileSettings = field(default_factory=TileSettings)
+    colour: ColourSettings = field(default_factory=ColourSettings)
 
 
 @dataclass(frozen=True)
@@ -125,6 +127,7 @@ class Shared:
 
     angle: float = 0.0
     fit: Fit | None = None
+    look: Look | None = None  # the colours that the whole set starts from
     # Platform pieces: other pictures by name, cut out, or None for a missing one.
     extra: tuple[tuple[str, np.ndarray | None], ...] = ()
 
@@ -174,10 +177,12 @@ def share_layout(
     angle = steps.frame.angle
     if angle is None:
         angle = guess_angle(cuts[0])
+    # Changed all alike, or a button would no longer light up under the mouse.
+    look = None if steps.colour.changes_nothing else measure_look(cuts[0])
     if not (steps.resize.enabled and steps.resize.trim):
-        return Shared(angle)
+        return Shared(angle, look=look)
     turned = [turn(cut, angle, spec.pixel_art) for cut in cuts]
-    return Shared(angle, match_parts(turned, index))
+    return Shared(angle, match_parts(turned, index), look)
 
 
 def apply_set(
@@ -194,7 +199,11 @@ def apply_set(
 def with_shared(steps: Steps, others: Steps) -> Steps:
     """Take the settings that a matched set has in common from ``others``."""
     return replace(
-        steps, resize=others.resize, outline=others.outline, frame=others.frame
+        steps,
+        resize=others.resize,
+        outline=others.outline,
+        frame=others.frame,
+        colour=others.colour,
     )
 
 
@@ -213,6 +222,7 @@ def finish(
     up, which raises ``Stopped``.
     """
     if spec.is_terrain:
+        look = None if steps.colour.changes_nothing else measure_look(cut)
         terrain = finish_terrain(
             cut,
             steps.tile.join,
@@ -221,8 +231,10 @@ def finish(
             steps.tile.versions,
             shared.extra if shared else (),
             stop,
+            lambda pixels: adjust_colours(pixels, steps.colour, look),
         )
         return [Piece(terrain.pixels if terrain else cut, terrain=terrain)]
+    cut = adjust_colours(cut, steps.colour, shared.look if shared else None)
     pieces = split_sheet(cut, steps.sheet) if steps.sheet.enabled else [Piece(cut)]
     return [
         piece if piece.pixels is None else _finish_piece(piece, steps, spec, shared)
@@ -388,8 +400,8 @@ class History:
 def usual_from(steps: Steps) -> Steps:
     """The part of one image's steps worth reusing on others.
 
-    Leaves out what belongs to that one image: its colours, clicked holes, and
-    how its grids line up.
+    Leaves out what belongs to that one image: its colours and changes to them,
+    clicked holes, and how its grids line up.
     """
     return Steps(
         background=replace(steps.background, colours=(), holes=()),
@@ -612,6 +624,7 @@ def _steps(saved: dict[str, Any]) -> Steps:
         outline=_outline(saved.get("outline", {})),
         frame=_frame(saved.get("frame", {})),
         tile=_tile(saved.get("tile", {})),
+        colour=_colour(saved.get("colour", {})),
     )
 
 
@@ -628,6 +641,22 @@ def _number(
     if not isinstance(value, kind) or not least <= value <= most:
         raise ValueError(f"{key} must be a number from {least} to {most}")
     return value
+
+
+def _colour(saved: dict[str, Any]) -> ColourSettings:
+    match = saved.get("match")
+    if match is not None:
+        light, a, b = (float(match[key]) for key in ("light", "a", "b"))
+        if not (0 <= light <= 100 and max(abs(a), abs(b)) <= 128):
+            raise ValueError("colours to match are out of range")
+        match = Look(light, a, b)
+    sliders = ("brightness", "contrast", "warmth", "strength")
+    return ColourSettings(
+        **{key: _number(saved, key, 0, MOST, least=-MOST) for key in sliders},
+        match=match,
+        match_name=str(saved.get("match_name", "")),
+        amount=_number(saved, "amount", MOST, MOST),
+    )
 
 
 def _sheet(saved: dict[str, Any]) -> SheetSettings:

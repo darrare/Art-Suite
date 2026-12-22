@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QMouseEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
     QFrame,
-    QHBoxLayout,
     QLabel,
     QMenu,
     QPushButton,
@@ -32,6 +31,7 @@ from core.resize import OutputSpec
 from core.terrain import MAX_VERSIONS, Terrain
 from core.tile import Region, TileSettings
 from ui.background_panel import LabelledSlider
+from ui.picture_row import PictureRow
 
 REPEAT_LABELS = (
     ("In every direction", BOTH),
@@ -45,7 +45,6 @@ NOT_FOUND = (
     "the background is completely gone."
 )
 MAX_EXTRA = 11
-PICTURE = 32  # the size of an extra picture's thumbnail
 MANY = 10  # copies across the screen from which a pattern is easy to notice
 
 
@@ -58,31 +57,6 @@ class _TickMenu(QMenu):
             action.trigger()
         else:
             super().mouseReleaseEvent(event)
-
-
-class _Chosen(QWidget):
-    """One picture in use, with a button to stop using it."""
-
-    removed = Signal()
-
-    def __init__(self, name: str, picture: QIcon) -> None:
-        super().__init__()
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        shown = QLabel()
-        shown.setPixmap(picture.pixmap(QSize(PICTURE, PICTURE)))
-        shown.setFixedSize(PICTURE, PICTURE)
-        row.addWidget(shown)
-        self.label = QLabel(name)
-        self.label.setToolTip(name)
-        self.label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        row.addWidget(self.label, 1)
-        self.remove = QToolButton()
-        self.remove.setText("✕")
-        self.remove.setAutoRaise(True)
-        self.remove.setToolTip("Stop using this picture. The picture itself is kept.")
-        self.remove.clicked.connect(self.removed)
-        row.addWidget(self.remove)
 
 
 class TilePanel(QScrollArea):
@@ -291,7 +265,7 @@ class TilePanel(QScrollArea):
         while self._chosen.count():
             self._chosen.takeAt(0).widget().deleteLater()
         for name in names:
-            row = _Chosen(name, self.picture_of(name))
+            row = PictureRow(name, self.picture_of(name))
             row.removed.connect(lambda n=name: self._extra_edited(n, False))
             self._chosen.addWidget(row)
 

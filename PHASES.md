@@ -285,12 +285,20 @@ Not included: slopes, and one kind of ground blending into another.
 - The Gemini prompt folds into a strip at the left edge (Ctrl+G)
 - The project images scroll to the open one, and the prompt wording is folded away
 
+## Colour adjustment and matching
+
+**Built.** In the Colour tab, with the work in `core/colour.py`:
+
+- Sliders for brightness, contrast, warmth and colour strength. Black outlines and white glints keep their colour
+- "Match another picture" copies that picture's overall colours, with a slider for how much. Grey parts such as iron stay grey
+- The pictures of one button change together, so hovering still looks brighter. All versions of platform pieces change together, so they still join
+- The changes belong to one picture. New images don't start with them, but "Use these settings on other images" does copy them
+
 ## Ideas for later
 
 Not planned. Ask before building any of these.
 
 - Slopes for platform pieces
-- Colour adjustment and matching one asset's colours to another
 - Drop shadows
 - Typing or pasting a separate name for each cell of a sheet
 - Manual pixel touch-up (eraser, pencil)

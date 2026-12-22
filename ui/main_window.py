@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.background import BackgroundSettings, suggest_colours
+from core.colour import adjust_colours, measure_look
 from core.export import (
     asset_exists,
     export_assets,
@@ -65,6 +66,7 @@ from core.steps import (
     Steps,
     Work,
     apply_steps,
+    cut_out,
     load_work,
     output_spec,
     piece_frames,
@@ -95,6 +97,7 @@ from core.ui_kit import (
 from ui.background_panel import BackgroundPanel
 from ui.batch_dialog import BatchDialog
 from ui.canvas import WHEEL_STEP, Canvas, CellMark
+from ui.colour_panel import ColourPanel
 from ui.export_panel import ExportPanel
 from ui.frame_panel import GUIDES_USED, FramePanel
 from ui.image_strip import ImageStrip
@@ -125,7 +128,8 @@ def _dropped_files(mime: QMimeData) -> list[Path]:
 
 STRETCHABLE = ("frame", *KINDS)  # the types that the Frame tab is for
 GEOMETRY_KEY, LAYOUT_KEY = "window/geometry", "window/panels"
-LAYOUT_VERSION = 1  # raise it when panels are added, renamed or removed
+TAB_PADDING = 26  # around the name of a tab
+LAYOUT_VERSION = 2  # raise it when panels are added, renamed or removed
 WORKING = "Making the platform pieces. With many pictures this takes a few seconds."
 
 
@@ -181,6 +185,8 @@ class MainWindow(QMainWindow):
         self.sheet_panel = SheetPanel()
         sheet_dock = self.add_panel("Sheet", self.sheet_panel)
         self._is_sheet = False
+        self.colour_panel = ColourPanel()
+        self._colour_dock = self.add_panel("Colour", self.colour_panel)
         self.resize_panel = ResizePanel()
         resize_dock = self.add_panel("Resize", self.resize_panel)
         self.frame_panel = FramePanel()
@@ -230,7 +236,8 @@ class MainWindow(QMainWindow):
         )
 
         self.tabifyDockWidget(self.background_dock, sheet_dock)
-        self.tabifyDockWidget(sheet_dock, resize_dock)
+        self.tabifyDockWidget(sheet_dock, self._colour_dock)
+        self.tabifyDockWidget(self._colour_dock, resize_dock)
         self.tabifyDockWidget(resize_dock, frame_dock)
         self.tabifyDockWidget(frame_dock, tile_dock)
         self.tabifyDockWidget(tile_dock, export_dock)
@@ -239,6 +246,7 @@ class MainWindow(QMainWindow):
         for dock, stage in (
             (self.background_dock, CUT),
             (sheet_dock, CUT),
+            (self._colour_dock, FINISHED),
             (resize_dock, FINISHED),
             (frame_dock, FINISHED),
             (tile_dock, FINISHED),
@@ -256,7 +264,10 @@ class MainWindow(QMainWindow):
             [self.view_dock, self.background_dock], [215, 560], Qt.Orientation.Vertical
         )
         self.resizeDocks([images_dock], [255], Qt.Orientation.Vertical)  # two rows
-        # Wide enough to show the name of every tab in full.
+        # Wide enough to show the name of every tab in full, also in a small window.
+        names = ("Background", "Sheet", "Colour", "Resize", "Frame", "Save")
+        text = sum(self.fontMetrics().horizontalAdvance(name) for name in names)
+        self.view_panel.setMinimumWidth(text + len(names) * TAB_PADDING)
         self.resizeDocks([self.view_dock], [440], Qt.Orientation.Horizontal)
         self.resizeDocks(
             [images_dock, true_size_dock], [420, 200], Qt.Orientation.Horizontal
@@ -337,7 +348,15 @@ class MainWindow(QMainWindow):
         state = self._settings.value(LAYOUT_KEY)
         if geometry is not None:
             self.restoreGeometry(geometry)
-        if state is not None and self.restoreState(state, LAYOUT_VERSION):
+        if state is None:
+            return
+        restored = self.restoreState(state, LAYOUT_VERSION)
+        if not restored and self.restoreState(state, 1):  # before the Colour tab
+            restored = True
+            self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self._colour_dock)
+            self.tabifyDockWidget(self.background_dock, self._colour_dock)
+            self._colour_dock.show()
+        if restored:
             self._show_tabs(None)
             self.side_strip.show()
             if not self.background_dock.isHidden():
@@ -368,6 +387,18 @@ class MainWindow(QMainWindow):
             )
         )
         self.resize_panel.reset_requested.connect(self._reset_resize)
+        self.colour_panel.settings_changed.connect(
+            lambda colour, key: session.change(
+                replace(session.steps, colour=colour), key or None
+            )
+        )
+        self.colour_panel.drag_ended.connect(session.end_merge)
+        self.colour_panel.reset_requested.connect(
+            lambda: session.change(replace(session.steps, colour=session.start.colour))
+        )
+        self.colour_panel.pictures_wanted.connect(self._list_looks)
+        self.colour_panel.match_requested.connect(self._match_colours)
+        self.colour_panel.picture_of = lambda name: self.image_strip.thumbnail(name)
         self.sheet_panel.settings_changed.connect(self._sheet_changed)
         self.sheet_panel.reset_requested.connect(
             lambda: self._sheet_changed(session.start.sheet, "")
@@ -582,6 +613,7 @@ class MainWindow(QMainWindow):
         )
         self.resize_panel.show_outline(steps.outline)
         self.sheet_panel.show_settings(steps.sheet)
+        self.colour_panel.show_settings(steps.colour)
         # Platform pieces are found one by one, not cut along a grid.
         self.sheet_panel.setEnabled(not self.session.spec.is_terrain)
         self.frame_panel.show_settings(steps.frame, self.session.spec)
@@ -698,7 +730,9 @@ class MainWindow(QMainWindow):
             elif {asset_type, before.asset_type} & set(KINDS):
                 # Sizes and guides for one kind of element don't suit another.
                 self.session.set_spec(self._spec())
-                self.session.change(with_shared(self.session.steps, start))
+                steps = self.session.steps
+                shared = with_shared(steps, start)
+                self.session.change(replace(shared, colour=steps.colour))
             elif asset_type in ("tile", "terrain"):
                 self.session.set_spec(self._spec())
                 self.session.change(as_tile(self.session.steps, start))
@@ -864,6 +898,38 @@ class MainWindow(QMainWindow):
         if self.project is not None:
             names = [path.name for path in list_images(self.project.input_folder)]
             self.tile_panel.list_pictures([n for n in names if self._may_be_extra(n)])
+
+    def _list_looks(self) -> None:
+        """Offer the project's other pictures to match colours with."""
+        if self.project is None or self._image_name is None:
+            self.colour_panel.list_pictures([])
+            return
+        # The pictures of one button already change together.
+        mine = {self._image_name}
+        if is_matched(self._record().asset_type):
+            for names in self._members(self._image_name).values():
+                mine.update(names)
+        names = [path.name for path in list_images(self.project.input_folder)]
+        self.colour_panel.list_pictures([n for n in names if n not in mine])
+
+    def _match_colours(self, name: str) -> None:
+        """Give the open image the overall colours of another one."""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            rgba = load_image(self.project.input_folder / name)
+            theirs = self._steps_for(name, rgba)
+            look = measure_look(adjust_colours(cut_out(rgba, theirs), theirs.colour))
+        except ImageLoadError as error:
+            self.statusBar().showMessage(str(error), 8000)
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        if look is None:
+            self.statusBar().showMessage(f"There is nothing to see in {name}.", 8000)
+            return
+        steps = self.session.steps
+        colour = replace(steps.colour, match=look, match_name=name)
+        self.session.change(replace(steps, colour=colour))
 
     def _may_be_extra(self, name: str) -> bool:
         """Leave out the open image, and pictures known to be something else."""
@@ -1230,6 +1296,7 @@ class MainWindow(QMainWindow):
         self._is_sheet = False
         self.session.close_image()
         self.background_panel.set_image(None)
+        self.colour_panel.set_active(False)
         self.resize_panel.set_active(False)
         self.sheet_panel.setEnabled(False)
         self.frame_panel.set_active(False)
@@ -1336,6 +1403,7 @@ class MainWindow(QMainWindow):
             record.part,
         )
         start = self._start_for(path.name, rgba)
+        self.colour_panel.set_active(True)
         self.resize_panel.set_active(True)
         self.sheet_panel.setEnabled(True)
         self.frame_panel.set_active(True)

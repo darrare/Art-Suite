@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 import core.terrain as terrain_module
+from core.colour import ColourSettings
 from core.export import export_assets, load_manifest, save_manifest
 from core.handoff import package_files, update_package
 from core.project import PRESETS, Project, ProjectError, create_project
@@ -374,3 +376,17 @@ def test_sample_level_shows_inside_corners() -> None:
     ground = sample_ground()
     assert ground.shape == (8, 14)
     assert ground.max() == 1
+
+
+def test_every_version_changes_colour_alike() -> None:
+    other = drawing()
+    other[..., 0] = np.where(other[..., 3] > 0, 200, 0)  # much redder
+    shared = Shared(extra=(("other.png", other),))
+    steps = Steps(resize=ON, tile=TileSettings(versions=2))
+    (plain,) = apply_steps(drawing(), steps, SPEC, shared)
+    grey = replace(steps, colour=ColourSettings(strength=-100))
+    (made,) = apply_steps(drawing(), grey, SPEC, shared)
+    assert made.terrain is not None and made.terrain.versions == 4
+    assert np.array_equal(made.pixels[..., 3], plain.pixels[..., 3])
+    visible = made.pixels[made.pixels[..., 3] > 0][:, :3].astype(int)
+    assert (visible.max(axis=1) - visible.min(axis=1)).max() <= 1

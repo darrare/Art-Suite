@@ -192,13 +192,15 @@ def finish_terrain(
     versions: int = 1,
     extra: tuple[tuple[str, np.ndarray | None], ...] = (),
     stop: Callable[[], bool] = lambda: False,
+    recolour: Callable[[np.ndarray], np.ndarray] = lambda pixels: pixels,
 ) -> Terrain | None:
     """Make the whole set from a cut-out picture, or None if it isn't nine pieces.
 
     ``join`` is 0-100, as for tiles. The size asked for is that of one tile.
     ``extra`` holds other cut-out pictures of the same platform by name, or None for
     a missing one. Every picture gives ``versions`` versions, up to ``most_looks`` in
-    all. ``stop`` is asked now and then whether to give up.
+    all. ``stop`` is asked now and then whether to give up. ``recolour`` changes the
+    colours of the finished pieces, all together so that they keep fitting.
 
     Raises:
         Stopped: if ``stop`` said so.
@@ -264,6 +266,7 @@ def finish_terrain(
             for (column, row), done in zip(LAYOUT.values(), tiles, strict=True):
                 y, x = (row + version * SHEET_ROWS) * height, column * width
                 pixels[y : y + height, x : x + width] = done
+    pixels = recolour(pixels)
     if is_pixel_art(resize, spec):
         pixels = make_crisp(pixels, resize, spec)
     return Terrain(pixels, size, _insets(pixels, size), count, tuple(unused))
