@@ -60,8 +60,8 @@ Or from a terminal:
 ```bat
 git clone https://github.com/darrare/Art-Suite.git
 cd Art-Suite
-setup.bat
-ArtSuite.bat
+.\setup.bat
+.\ArtSuite.bat
 ```
 
 ### Your first asset
