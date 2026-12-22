@@ -16,19 +16,30 @@ from PySide6.QtWidgets import (
 
 from core.export import make_asset_id
 from core.project import ASSET_TYPES, Project, ProjectError, Size, is_usual_size
+from core.ui_kit import KINDS, is_matched
 
 TYPE_LABELS = {
     "icon": "Icon",
     "tile": "Tile (repeating surface)",
     "frame": "Frame (menu border)",
+    "button": "Button",
+    "bar": "Bar (health, mana)",
     "sprite": "Sprite (character or object)",
+}
+PART_LABELS = {
+    "normal": "Normal",
+    "hover": "Hover (mouse over it)",
+    "pressed": "Pressed",
+    "disabled": "Disabled (can't be used)",
+    "frame": "Frame",
+    "fill": "Fill (the coloured part)",
 }
 
 
 class ExportPanel(QWidget):
     """Chooses an asset's type and name, and shows the ID the game will use."""
 
-    details_changed = Signal(str, str)  # asset type, name
+    details_changed = Signal(str, str, str)  # asset type, name, part
     export_requested = Signal()
     review_requested = Signal()
 
@@ -46,6 +57,13 @@ class ExportPanel(QWidget):
         for kind in ASSET_TYPES:
             self.type_choice.addItem(TYPE_LABELS[kind], kind)
         form.addRow("Type", self.type_choice)
+        self._form = form
+        self.part_choice = QComboBox()
+        self.part_choice.setToolTip("Which picture of the button or bar this is.")
+        self.part_choice.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        form.addRow("Part", self.part_choice)
         self.name = QLineEdit()
         self.name.setPlaceholderText("such as: copper ore")
         self.name.setToolTip("What it is, in a word or two.")
@@ -60,6 +78,9 @@ class ExportPanel(QWidget):
         self._size_label.setWordWrap(True)
         form.addRow("Size", self._size_label)
 
+        self._set_label = QLabel()
+        self._set_label.setWordWrap(True)
+        layout.addWidget(self._set_label)
         self.export_button = QPushButton("Save asset")
         self.export_button.clicked.connect(self.export_requested)
         layout.addWidget(self.export_button)
@@ -79,10 +100,11 @@ class ExportPanel(QWidget):
         layout.addStretch()
 
         # Long names wrap or clip instead of widening the whole panel.
-        for label in (self._id, self._size_label, self._message):
+        for label in (self._id, self._size_label, self._message, self._set_label):
             label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
 
-        self.type_choice.currentIndexChanged.connect(self._edited)
+        self.type_choice.currentIndexChanged.connect(self._type_edited)
+        self.part_choice.currentIndexChanged.connect(self._edited)
         self.name.textChanged.connect(self._edited)
         self.show_asset(None, None)
 
@@ -97,15 +119,17 @@ class ExportPanel(QWidget):
         size: Size | None,
         asset_type: str = "icon",
         name: str = "",
+        part: str = "",
     ) -> None:
         """Show the details of the open image, or that there is none."""
         self._project = project
         self._size = size
-        for widget in (self.type_choice, self.name):
+        for widget in (self.type_choice, self.name, self.part_choice):
             widget.blockSignals(True)
         self.type_choice.setCurrentIndex(ASSET_TYPES.index(asset_type))
         self.name.setText(name)
-        for widget in (self.type_choice, self.name):
+        self._list_parts(part)
+        for widget in (self.type_choice, self.name, self.part_choice):
             widget.blockSignals(False)
         self._message.clear()
         self.refresh()
@@ -116,6 +140,24 @@ class ExportPanel(QWidget):
             self._size = size
             self._cells = cells
             self.refresh()
+
+    @property
+    def part(self) -> str:
+        """The chosen part, or nothing for types without parts."""
+        return self.part_choice.currentData() or ""
+
+    def _list_parts(self, chosen: str = "") -> None:
+        kind = KINDS.get(self.asset_type)
+        self.part_choice.clear()
+        for part in kind.parts if kind else ():
+            self.part_choice.addItem(PART_LABELS[part], part)
+        self.part_choice.setCurrentIndex(max(self.part_choice.findData(chosen), 0))
+        self._form.setRowVisible(self.part_choice, kind is not None)
+
+    def show_set(self, text: str) -> None:
+        """Say which other pictures belong with this one."""
+        self._set_label.setText(text)
+        self._set_label.setVisible(bool(text))
 
     def set_type(self, asset_type: str) -> None:
         """Follow a type chosen in another panel."""
@@ -130,6 +172,7 @@ class ExportPanel(QWidget):
         ready = self._project is not None and self._size is not None
         self.review_button.setEnabled(self._project is not None)
         self.type_choice.setEnabled(ready)
+        self.part_choice.setEnabled(ready)
         self.name.setEnabled(ready)
         self.export_button.setEnabled(False)
         self._id.setText("–")
@@ -153,6 +196,8 @@ class ExportPanel(QWidget):
         self._size_label.setText(text)
         try:
             asset_id = make_asset_id(self.asset_type, self.name.text())
+            if self.part:
+                asset_id += f"_{self.part}"
         except ProjectError as error:
             self.export_button.setToolTip(str(error))
             return
@@ -160,13 +205,26 @@ class ExportPanel(QWidget):
             digits = max(len(str(self._cells)), 2)
             asset_id = f"{asset_id}_{1:0{digits}} to {self._cells:0{digits}}"
         self._id.setText(asset_id)
-        self.export_button.setText("Save all assets" if self._cells else "Save asset")
+        matched = is_matched(self.asset_type)
+        self.export_button.setText(
+            "Save all assets"
+            if self._cells
+            else "Save the whole button"
+            if matched
+            else "Save asset"
+        )
         self.export_button.setEnabled(True)
         self.export_button.setToolTip(
             "Save the finished asset (Ctrl+S)."
         )
 
+    def _type_edited(self) -> None:
+        self.part_choice.blockSignals(True)
+        self._list_parts()
+        self.part_choice.blockSignals(False)
+        self._edited()
+
     def _edited(self) -> None:
         self._message.clear()
         self.refresh()
-        self.details_changed.emit(self.asset_type, self.name.text())
+        self.details_changed.emit(self.asset_type, self.name.text(), self.part)

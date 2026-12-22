@@ -14,6 +14,7 @@ Each phase lists what it needs from me before it starts, what "done" means, and 
 | 6. Sheet slicer and batch processing | Done |
 | 7. 9-slice frames | Done |
 | 8. Handoff package | Built, needs a try with a fresh Claude |
+| 8b. Buttons and bars | Built, needs a try with real bar art |
 | 9. Seamless tiles | Not started |
 
 ## Decisions that span phases
@@ -196,6 +197,20 @@ Done when:
 
 Try by hand:
 - Send the package to the test project, paste a prompt from `PROMPTS.md` into a new Claude session there, and run the scene
+
+## Phase 8b: Buttons and bars
+
+**Built.** Elements made of several pictures share one mechanism, in `core/ui_kit.py`. Another element, such as an inventory slot, is an entry in `KINDS` plus its default size, prompt and `ASSETS.md` section. Checked against real Godot 4.8 with my buttons and a computer-made health bar.
+
+- **Button:** normal, hover, pressed and disabled pictures share size, guides and settings, and are saved together
+- **Bar:** a frame and a fill, saved separately, so one frame can serve several bars. The frame records where its fill goes
+- Type, name and part are read from file names such as `btn_primary_hover` or `bar_health_fill`, and can be changed in the Save tab
+- Stretchable art is never enlarged to reach the default size, because that only blurs it
+- Manifest additions: `set`, `part` and, for bar frames, `fill_area`
+
+Try by hand:
+- Save a button and test it in the stretch test
+- Make a bar frame and a fill in Gemini with the new prompts, and move the "How full" slider in the stretch test
 
 ## Phase 9: Seamless tiles
 

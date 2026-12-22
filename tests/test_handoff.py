@@ -177,3 +177,37 @@ def test_problems_stop_the_package(project: Project, tmp_path: Path, game: Path)
     with pytest.raises(ProjectError, match="Nothing"):
         publish_zip(empty, tmp_path / "no.zip")
     assert not (tmp_path / "no.zip").exists()
+
+
+def test_buttons_and_bars_are_explained(project: Project) -> None:
+    data = FrameData(Margins(20, 20, 20, 20))
+    states = ("hover", "normal", "pressed")
+    ids = [f"ui_button_play_{state}" for state in states]
+    export_assets(
+        project,
+        "button",
+        [(asset_id, picture(200, 60)) for asset_id in ids],
+        dict.fromkeys(ids, data),
+        details={i: {"set": "ui_button_play", "part": s} for i, s in zip(ids, states)},
+    )
+    frame = picture(200, 60)
+    frame[10:-10, 10:-10] = 0
+    area = {"left": 9, "top": 9, "right": 9, "bottom": 9}
+    for part, rgba, more in (
+        ("frame", frame, {"fill_area": area}),
+        ("fill", picture(180, 40), {}),
+    ):
+        name = f"ui_bar_health_{part}"
+        about = {name: {"set": "ui_bar_health", "part": part, **more}}
+        export_assets(project, "bar", [(name, rgba)], {name: data}, details=about)
+    update_package(project)
+    text = read(project, "ASSETS.md")
+    order = [text.index(f'override("{state}"') for state in ("normal", "hover")]
+    assert order == sorted(order)
+    assert "| `ui_button_play` | pressed | `ui_button_play_pressed` |" in text
+    assert "fill.offset_right = -9" in text and "| 9, 9, 9, 9 | empty |" in text
+    assert text.index("bar.add_child(fill)") < text.index("bar.add_child(frame)")
+    style = read(project, "assets/ui_button_play_hover.tres")
+    assert "content_margin_top = 8.0" in style
+    prompts = read(project, "PROMPTS.md")
+    assert "health bar scene" in prompts and "`ui_button_play`" in prompts

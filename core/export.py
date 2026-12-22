@@ -20,7 +20,11 @@ Manifest layout, version 1 (``output/ui_manifest.json``)::
             "draw_center": true,
             "center_is_empty": false       # whether the game shows through
           },
-          "tile": {"seamless": true}       # tiles made seamless only
+          "tile": {"seamless": true},      # tiles made seamless only
+          "set": "ui_button_play",         # buttons and bars: the element, and
+          "part": "hover",                 # which of its pictures this is
+          "fill_area": {"left", "top", "right", "bottom"}   # frames of bars only:
+                                           # where the fill goes, from each edge
         }
       }
     }
@@ -42,7 +46,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from core.project import Project, ProjectError
+from core.project import STRETCHABLE, Project, ProjectError
 
 MANIFEST_FILE = "ui_manifest.json"
 MANIFEST_VERSION = 1
@@ -51,6 +55,8 @@ ASSET_PREFIXES: dict[str, str] = {
     "icon": "icon_",
     "tile": "tile_",
     "frame": "ui_frame_",
+    "button": "ui_button_",
+    "bar": "ui_bar_",
     "sprite": "sprite_",
 }
 
@@ -119,6 +125,8 @@ def make_asset_id(asset_type: str, name: str) -> str:
     """
     prefix = ASSET_PREFIXES[asset_type]
     cleaned = _snake_case(name).removeprefix(prefix)
+    if asset_type == "button":
+        cleaned = cleaned.removeprefix("btn_")
     if not cleaned or cleaned == prefix.strip("_"):
         raise ProjectError("Give the asset a name, using letters A-Z or numbers.")
     asset_id = prefix + cleaned
@@ -215,7 +223,7 @@ def list_output(project: Project) -> list[OutputItem]:
             try:
                 with Image.open(path) as picture:
                     size = picture.size
-                    padded = kind == "frame" and _has_empty_edges(picture)
+                    padded = kind in STRETCHABLE and _has_empty_edges(picture)
             except (OSError, ValueError, SyntaxError):
                 pass  # unreadable counts as missing
         text = entry.get("description", "") if entry else ""
@@ -280,10 +288,12 @@ def export_assets(
     assets: list[tuple[str, np.ndarray]],
     frames: dict[str, FrameData] | None = None,
     tile: TileData | None = None,
+    details: dict[str, dict[str, Any]] | None = None,
 ) -> list[Path]:
     """Save several assets of one type together.
 
-    ``frames`` says how assets stretch, by ID. Nothing is replaced until every new file has been written successfully.
+    ``frames`` says how assets stretch, by ID, and ``details`` holds any other
+    facts for their manifest entries. Nothing is replaced until every new file has been written successfully.
 
     Raises:
         ProjectError: if an ID is invalid or used twice, or the files can't be
@@ -311,6 +321,7 @@ def export_assets(
             entries[asset_id]["frame"] = asdict(frames[asset_id])
         if tile is not None:
             entries[asset_id]["tile"] = asdict(tile)
+        entries[asset_id].update((details or {}).get(asset_id, {}))
     manifest["assets"] = dict(sorted(entries.items()))
     manifest["project"] = project_info(project)
 

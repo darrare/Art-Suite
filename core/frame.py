@@ -19,6 +19,7 @@ STRETCH, TILE, TILE_FIT = "stretch", "tile", "tile_fit"  # names used by the man
 SIDE_MODES = (STRETCH, TILE, TILE_FIT)
 KEEP, PLAIN, CLEAR = "keep", "plain", "clear"
 CENTRES = (KEEP, PLAIN, CLEAR)
+FRAME_LAYOUT, BUTTON_LAYOUT, FILL_LAYOUT = "frame", "button", "fill"
 MAX_ANGLE = 10.0
 Guides = tuple[int, int, int, int]  # left, top, right, bottom margins in pixels
 
@@ -40,6 +41,8 @@ class FrameSettings:
         clean: make the sides stretch or repeat without smears or seams.
         centre: ``keep`` the middle, make it one ``plain`` colour, or ``clear`` it.
         centre_colour: the plain colour as ``#RRGGBB``, or None to match the frame.
+        fill_inset: frames of bars only. How far in the fill starts from the sides
+            and from the top and bottom, as fractions. None measures it.
     """
 
     enabled: bool = True
@@ -50,11 +53,12 @@ class FrameSettings:
     clean: bool = True
     centre: str = KEEP
     centre_colour: str | None = None
+    fill_inset: tuple[float, float] | None = None
 
 
 def for_another(settings: FrameSettings) -> FrameSettings:
     """The settings worth reusing on a different frame."""
-    return replace(settings, angle=None, guides=None)
+    return replace(settings, angle=None, guides=None, fill_inset=None)
 
 
 def guides_to_fractions(
@@ -100,7 +104,7 @@ def guess_angle(rgba: np.ndarray) -> float:
     lean = float(np.median(leans))
     if np.sort(np.abs(leans - lean))[2] > 1.0:  # three of the four must agree
         return 0.0
-    if not 0.1 <= abs(lean) <= MAX_ANGLE:
+    if not 0.2 <= abs(lean) <= MAX_ANGLE:
         return 0.0  # too little to see, or not a crooked frame at all
     return round(-lean, 2)
 
@@ -229,7 +233,10 @@ def _matching_ends(rails: np.ndarray, left: int, right: int) -> tuple[int, int]:
 
 
 def prepare_frame(
-    rgba: np.ndarray, settings: FrameSettings, hard_edges: bool
+    rgba: np.ndarray,
+    settings: FrameSettings,
+    hard_edges: bool,
+    layout: str = FRAME_LAYOUT,
 ) -> tuple[np.ndarray, Guides]:
     """Clean up a finished frame's sides and middle, and find its guides.
 
@@ -238,7 +245,13 @@ def prepare_frame(
     pixel art.
     """
     height, width = rgba.shape[:2]
-    if settings.guides is None:
+    if settings.guides is None and layout != FRAME_LAYOUT:
+        # A filled face has no clear corners to find. Going by the size alone also
+        # gives every state of a button the same guides.
+        corner = round(min(width, height) * 0.36)
+        above = corner if layout == BUTTON_LAYOUT else 0
+        guides = clamp_guides((corner, above, corner, above), width, height)
+    elif settings.guides is None:
         guides = guess_guides(rgba, settings.horizontal, settings.vertical)
     else:
         left, top, right, bottom = settings.guides

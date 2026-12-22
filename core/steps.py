@@ -13,20 +13,32 @@ import numpy as np
 from core.background import BackgroundSettings, remove_background
 from core.export import FrameData, Margins
 from core.frame import (
+    BUTTON_LAYOUT,
     CENTRES,
     CLEAR,
+    FILL_LAYOUT,
+    FRAME_LAYOUT,
     MAX_ANGLE,
     SIDE_MODES,
     FrameSettings,
+    Guides,
     for_another,
     guess_angle,
     prepare_frame,
     turn,
 )
 from core.outline import MAX_WIDTH, OutlineSettings
-from core.project import ASSET_TYPES, MAX_SIZE, Project, ProjectError, parse_colours
-from core.resize import OutputSpec, ResizeSettings, finish_asset
+from core.project import (
+    ASSET_TYPES,
+    MAX_SIZE,
+    STRETCHABLE,
+    Project,
+    ProjectError,
+    parse_colours,
+)
+from core.resize import Fit, OutputSpec, ResizeSettings, finish_asset
 from core.sheet import MAX_CELLS, Piece, SheetSettings, split_sheet
+from core.ui_kit import FILL, FRAME, KINDS, default_opening, find_opening, match_parts
 
 STEPS_FILE = "steps.json"
 FILE_VERSION = 1
@@ -52,6 +64,7 @@ class ImageRecord:
     asset_name: str = ""
     exported_ids: tuple[str, ...] = ()  # the assets last saved from this image
     touched: bool = False  # False while it only has automatic starting steps
+    part: str = ""  # such as "hover", for types made of several pictures
 
 
 @dataclass
@@ -67,14 +80,42 @@ class Work:
     last_type: str = "icon"
 
 
-def output_spec(project: Project, asset_type: str) -> OutputSpec:
+@dataclass(frozen=True)
+class Shared:
+    """What an image takes from the set it belongs to."""
+
+    angle: float = 0.0
+    fit: Fit | None = None
+
+
+def output_spec(project: Project, asset_type: str, part: str = "") -> OutputSpec:
     """What the project's settings ask of one type of asset."""
     return OutputSpec(
         size=project.asset_sizes[asset_type],
         pixel_art=project.is_pixel_art,
         colours=tuple(project.palette.colours),
         max_colours=project.palette.max_colours,
-        is_frame=asset_type == "frame",
+        is_frame=asset_type in STRETCHABLE,
+        layout=(
+            BUTTON_LAYOUT
+            if asset_type == "button"
+            else FILL_LAYOUT
+            if part == FILL
+            else FRAME_LAYOUT
+        ),
+        has_opening=asset_type == "bar" and part == FRAME,
+    )
+
+
+def starting_steps(asset_type: str, part: str, sharpen: int) -> Steps:
+    """Steps that suit one kind of asset, before anything is known of the image."""
+    hollow = asset_type == "frame" or part == FRAME
+    return Steps(
+        # A frame's empty middle is background too, though it is enclosed.
+        background=BackgroundSettings(connected_only=not hollow),
+        resize=ResizeSettings(True, sharpen=sharpen),
+        # Cleaning up would flatten strips of a filled face.
+        frame=FrameSettings(clean=hollow or asset_type not in STRETCHABLE),
     )
 
 
@@ -83,30 +124,83 @@ def cut_out(rgba: np.ndarray, steps: Steps) -> np.ndarray:
     return remove_background(rgba, steps.background)
 
 
-def finish(cut: np.ndarray, steps: Steps, spec: OutputSpec) -> list[Piece]:
+def share_layout(
+    cuts: list[np.ndarray], index: int, steps: Steps, spec: OutputSpec
+) -> Shared:
+    """Line picture ``index`` up with the rest of its set, all already cut out."""
+    angle = steps.frame.angle
+    if angle is None:
+        angle = guess_angle(cuts[0])
+    if not (steps.resize.enabled and steps.resize.trim):
+        return Shared(angle)
+    turned = [turn(cut, angle, spec.pixel_art) for cut in cuts]
+    return Shared(angle, match_parts(turned, index))
+
+
+def apply_set(
+    images: list[tuple[np.ndarray, Steps]], spec: OutputSpec
+) -> list[list[Piece]]:
+    """Run every tool on all pictures of a matched set. The first one leads."""
+    cuts = [cut_out(rgba, steps) for rgba, steps in images]
+    return [
+        finish(cuts[i], steps, spec, share_layout(cuts, i, steps, spec))
+        for i, (_, steps) in enumerate(images)
+    ]
+
+
+def with_shared(steps: Steps, others: Steps) -> Steps:
+    """Take the settings that a matched set has in common from ``others``."""
+    return replace(
+        steps, resize=others.resize, outline=others.outline, frame=others.frame
+    )
+
+
+def finish(
+    cut: np.ndarray, steps: Steps, spec: OutputSpec, shared: Shared | None = None
+) -> list[Piece]:
     """Run the remaining tools on the result of ``cut_out``.
 
     Gives one piece, or one per cell if the image is a sheet to split.
     """
     pieces = split_sheet(cut, steps.sheet) if steps.sheet.enabled else [Piece(cut)]
     return [
-        piece if piece.pixels is None else _finish_piece(piece, steps, spec)
+        piece if piece.pixels is None else _finish_piece(piece, steps, spec, shared)
         for piece in pieces
     ]
 
 
-def _finish_piece(piece: Piece, steps: Steps, spec: OutputSpec) -> Piece:
-    pixels, angle, guides = piece.pixels, 0.0, None
+def _finish_piece(
+    piece: Piece, steps: Steps, spec: OutputSpec, shared: Shared | None
+) -> Piece:
+    pixels, angle, guides, opening = piece.pixels, 0.0, None, None
+    if piece.number is not None:
+        shared = None  # the cells of a sheet have nothing to line up with
     if spec.is_frame:
-        angle = steps.frame.angle
+        angle = shared.angle if shared else steps.frame.angle
         if angle is None:
             angle = guess_angle(pixels)
         pixels = turn(pixels, angle, spec.pixel_art)
-    pixels = finish_asset(pixels, steps.resize, spec, steps.outline)
+    fit = shared.fit if shared else None
+    pixels = finish_asset(pixels, steps.resize, spec, steps.outline, fit)
+    if spec.has_opening:
+        opening = _opening(pixels, steps.frame)
     if spec.is_frame and steps.frame.enabled:
         # Last, because the game's margins count pixels of the finished image.
-        pixels, guides = prepare_frame(pixels, steps.frame, spec.pixel_art)
-    return replace(piece, pixels=pixels, angle=angle, guides=guides)
+        pixels, guides = prepare_frame(
+            pixels, steps.frame, spec.pixel_art, spec.layout
+        )
+    return replace(
+        piece, pixels=pixels, angle=angle, guides=guides, opening=opening
+    )
+
+
+def _opening(pixels: np.ndarray, settings: FrameSettings) -> Guides:
+    height, width = pixels.shape[:2]
+    if settings.fill_inset is not None:
+        across = min(round(settings.fill_inset[0] * width), (width - 1) // 2)
+        down = min(round(settings.fill_inset[1] * height), (height - 1) // 2)
+        return across, down, across, down
+    return find_opening(pixels) or default_opening(pixels)
 
 
 def apply_steps(rgba: np.ndarray, steps: Steps, spec: OutputSpec) -> list[Piece]:
@@ -255,6 +349,7 @@ def save_work(project: Project, work: Work) -> None:
                 "asset": {
                     "type": record.asset_type,
                     "name": record.asset_name,
+                    "part": record.part,
                     "exported_ids": list(record.exported_ids),
                 },
             }
@@ -319,13 +414,18 @@ def _asset_type(value: Any) -> str:
 
 def _record(saved: dict[str, Any]) -> ImageRecord:
     asset = saved.get("asset", {})
+    asset_type = _asset_type(asset.get("type", "icon"))
+    part = asset.get("part", "")
+    if part not in (KINDS[asset_type].parts if asset_type in KINDS else ("",)):
+        raise ValueError("unknown part")
     exported = asset.get("exported_ids", [])
     if asset.get("exported_id"):  # written before sheets could be split
         exported = [asset["exported_id"]]
     return ImageRecord(
         steps=_steps(saved),
-        asset_type=_asset_type(asset.get("type", "icon")),
+        asset_type=asset_type,
         asset_name=str(asset.get("name", "")),
+        part=part,
         exported_ids=tuple(str(asset_id) for asset_id in exported),
         touched=bool(saved.get("touched", True)),
     )
@@ -386,6 +486,12 @@ def _frame(saved: dict[str, Any]) -> FrameSettings:
         guides = (left, top, right, bottom)
         if not all(0 <= share <= 1 for share in guides):
             raise ValueError("guides are out of range")
+    inset = saved.get("fill_inset")
+    if inset is not None:
+        across, down = (float(share) for share in inset)
+        inset = (across, down)
+        if not all(0 <= share <= 0.5 for share in inset):
+            raise ValueError("fill inset is out of range")
     horizontal = saved.get("horizontal", defaults.horizontal)
     vertical = saved.get("vertical", defaults.vertical)
     centre = saved.get("centre", defaults.centre)
@@ -406,6 +512,7 @@ def _frame(saved: dict[str, Any]) -> FrameSettings:
         clean=bool(saved.get("clean", defaults.clean)),
         centre=centre,
         centre_colour=colour,
+        fill_inset=inset,
     )
 
 

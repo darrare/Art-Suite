@@ -63,10 +63,21 @@ from core.steps import (
     output_spec,
     piece_frames,
     piece_ids,
+    apply_set,
+    starting_steps,
+    with_shared,
     save_work,
     start_from,
     steps_for_another,
     usual_from,
+)
+from core.ui_kit import (
+    FILL,
+    FRAME,
+    KINDS,
+    as_type,
+    guess_identity,
+    is_matched,
 )
 from ui.background_panel import BackgroundPanel
 from ui.batch_dialog import BatchDialog
@@ -79,7 +90,7 @@ from ui.panels import CUT, FINISHED, ORIGINAL, ImageInfoPanel, ViewPanel
 from ui.project_dialog import ProjectDialog
 from ui.prompt_panel import PromptPanel
 from ui.resize_panel import ResizePanel
-from ui.session import ImageSession
+from ui.session import ImageSession, Related
 from ui.sheet_panel import SheetPanel
 from ui.stretch_window import StretchWindow
 from ui.true_size import TrueSizeView
@@ -105,6 +116,7 @@ class MainWindow(QMainWindow):
         self._image_name: str | None = None
         self.project: Project | None = None
         self._work = Work()
+        self._sources: dict[str, tuple[int, np.ndarray]] = {}  # pictures of one set
         self.session = ImageSession(self)
         self._unsaved = False
         self._save_timer = QTimer(self)
@@ -332,7 +344,9 @@ class MainWindow(QMainWindow):
             return
         piece = found[0]
         height, width = piece.pixels.shape[:2]
-        self.frame_panel.show_result(piece.guides, (width, height), piece.angle)
+        self.frame_panel.show_result(
+            piece.guides, (width, height), piece.angle, piece.opening
+        )
         if piece.guides is None:
             self.stretch_window.hide()
             return
@@ -341,6 +355,8 @@ class MainWindow(QMainWindow):
             piece.guides,
             self.session.steps.frame,
             smooth=not self.session.spec.pixel_art,
+            opening=piece.opening,
+            fill=self.session.partner,
         )
 
     def _open_stretch_test(self) -> None:
@@ -367,7 +383,8 @@ class MainWindow(QMainWindow):
         """What the project asks of the open image's asset type."""
         if self.project is None:
             return OutputSpec()
-        return output_spec(self.project, self._record().asset_type)
+        record = self._record()
+        return output_spec(self.project, record.asset_type, record.part)
 
     def _steps_changed(self) -> None:
         steps = self.session.steps
@@ -377,7 +394,7 @@ class MainWindow(QMainWindow):
         )
         self.resize_panel.show_outline(steps.outline)
         self.sheet_panel.show_settings(steps.sheet)
-        self.frame_panel.show_settings(steps.frame, self.session.spec.is_frame)
+        self.frame_panel.show_settings(steps.frame, self.session.spec)
         self.resize_panel.show_sheet_hint(self._is_sheet and not steps.sheet.enabled)
         if self.session.source is not None:
             height, width = self.session.source.shape[:2]
@@ -401,14 +418,19 @@ class MainWindow(QMainWindow):
             self._update_record(
                 replace(record, steps=self.session.steps, touched=touched)
             )
+            if touched and is_matched(record.asset_type):
+                self._share_settings()
 
     def _record(self) -> ImageRecord:
         """What is remembered about the open image, or a fresh start."""
         return self._record_for(self._image_name or "")
 
     def _record_for(self, name: str) -> ImageRecord:
-        return self._work.images.get(name) or ImageRecord(
-            asset_type=self._work.last_type, asset_name=suggest_name(name)
+        if name in self._work.images:
+            return self._work.images[name]
+        guess = guess_identity(name, self._work.last_type)
+        return ImageRecord(
+            asset_type=guess.asset_type, asset_name=guess.name, part=guess.part
         )
 
     def _update_record(self, record: ImageRecord) -> None:
@@ -441,16 +463,213 @@ class MainWindow(QMainWindow):
 
     # --- Saving assets ---
 
-    def _asset_details_changed(self, asset_type: str, name: str) -> None:
-        before = self._record()
-        self._update_record(replace(before, asset_type=asset_type, asset_name=name))
-        source = self.session.source
-        if asset_type != before.asset_type and not before.touched and source is not None:
-            # Nothing has been set by hand, so use what suits the new type.
-            start = self._starting_steps(source, asset_type)
-            self.session.open(source, start, None, self._spec())
+    def _asset_details_changed(self, asset_type: str, name: str, part: str) -> None:
+        before, source = self._record(), self.session.source
+        record = replace(before, asset_type=asset_type, asset_name=name, part=part)
+        new_type = asset_type != before.asset_type
+        if new_type and asset_type in KINDS:
+            who = as_type(asset_type, suggest_name(name))
+            record = replace(record, asset_name=who.name, part=who.part)
+        elif new_type and before.asset_type in KINDS and self._image_name:
+            record = replace(record, asset_name=suggest_name(self._image_name))
+        self._update_record(record)
+        if new_type and asset_type in KINDS:
+            self._gather_set(record)
+        if source is not None and (new_type or part != before.part):
+            start = self._start_for(self._image_name or "", source)
+            if not before.touched:
+                # Nothing has been set by hand, so use what suits the new type.
+                self.session.open(source, start, None, self._spec())
+            elif {asset_type, before.asset_type} & set(KINDS):
+                # Sizes and guides for one kind of element don't suit another.
+                self.session.set_spec(self._spec())
+                self.session.change(with_shared(self.session.steps, start))
         self.session.set_spec(self._spec())
+        if new_type and self.project is not None and source is not None:
+            height, width = source.shape[:2]
+            record = self._record()
+            self.export_panel.show_asset(
+                self.project,
+                (width, height),
+                record.asset_type,
+                record.asset_name,
+                record.part,
+            )
+        self._relate()
         self._steps_changed()  # so both panels show the same type
+
+    # --- Buttons, bars and other sets ---
+
+    def _members(self, image_name: str) -> dict[str, list[str]]:
+        """The images of one button or bar, by part. Each part should have one."""
+        mine = self._record_for(image_name)
+        if self.project is None or mine.asset_type not in KINDS:
+            return {}
+        found: dict[str, list[str]] = {}
+        for path in list_images(self.project.input_folder):
+            record = self._record_for(path.name)
+            same = suggest_name(record.asset_name) == suggest_name(mine.asset_name)
+            if record.asset_type == mine.asset_type and same:
+                found.setdefault(record.part, []).append(path.name)
+        return {
+            part: found[part] for part in KINDS[mine.asset_type].parts if part in found
+        }
+
+    def _gather_set(self, record: ImageRecord) -> None:
+        """Give images named like the rest of this set the same type."""
+        for path in list_images(self.project.input_folder):
+            other = self._work.images.get(path.name)
+            if path.name == self._image_name or other is None or other.exported_ids:
+                continue
+            guess = guess_identity(path.name, "")
+            same = guess.name == suggest_name(record.asset_name)
+            if guess.asset_type == record.asset_type and same:
+                self._work.images[path.name] = replace(
+                    other,
+                    asset_type=guess.asset_type,
+                    asset_name=record.asset_name,
+                    part=guess.part,
+                    touched=False,  # its settings were for the old type
+                )
+
+    def _share_settings(self) -> None:
+        """Give the rest of a matched set the open image's settings."""
+        for names in self._members(self._image_name).values():
+            for name in names:
+                record = self._work.images.get(name)
+                if name != self._image_name and record is not None:
+                    steps = with_shared(record.steps, self.session.steps)
+                    self._work.images[name] = replace(record, steps=steps)
+
+    def _start_for(self, image_name: str, rgba: np.ndarray) -> Steps:
+        """Starting steps for an image, following the rest of its set."""
+        record = self._record_for(image_name)
+        start = self._starting_steps(rgba, record.asset_type, record.part)
+        if is_matched(record.asset_type):
+            for names in self._members(image_name).values():
+                for name in names:
+                    other = self._work.images.get(name)
+                    if name != image_name and other is not None and other.touched:
+                        return with_shared(start, other.steps)
+        return start
+
+    def _source(self, image_name: str) -> np.ndarray:
+        """An input image, kept while its set is being worked on."""
+        path = self.project.input_folder / image_name
+        try:
+            changed = path.stat().st_mtime_ns
+        except OSError:
+            changed = 0
+        kept = self._sources.get(image_name)
+        if kept is None or kept[0] != changed:
+            self._sources[image_name] = kept = (changed, load_image(path))
+        return kept[1]
+
+    def _steps_for(self, image_name: str, rgba: np.ndarray) -> Steps:
+        """The steps an image would open with."""
+        record = self._record_for(image_name)
+        if image_name == self._image_name:
+            return self.session.steps
+        is_sheet = self._is_sheet
+        steps = record.steps if record.touched else self._start_for(image_name, rgba)
+        self._is_sheet = is_sheet  # this is about the open image only
+        if is_matched(record.asset_type) and self._image_name:
+            mine = self._record()
+            if (mine.asset_type, suggest_name(mine.asset_name)) == (
+                record.asset_type,
+                suggest_name(record.asset_name),
+            ):
+                steps = with_shared(steps, self.session.steps)
+        return steps
+
+    def _relate(self) -> None:
+        """Tell the preview and the Save panel what goes with the open image."""
+        name, record = self._image_name, self._record()
+        if self.project is None or name is None or record.asset_type not in KINDS:
+            self._sources.clear()
+            self.export_panel.show_set("")
+            self.session.set_related(Related())
+            return
+        members = self._members(name)
+        used = {part: names[0] for part, names in members.items()}
+        used[record.part] = name
+        others, partner, index = [], None, 0
+        try:
+            if is_matched(record.asset_type):
+                order = [p for p in KINDS[record.asset_type].parts if p in used]
+                index = order.index(record.part)
+                for part in order:
+                    if part != record.part:
+                        rgba = self._source(used[part])
+                        steps = self._steps_for(used[part], rgba)
+                        others.append((rgba, steps.background))
+            elif record.part == FRAME and FILL in used:
+                rgba = self._source(used[FILL])
+                partner = (
+                    rgba,
+                    self._steps_for(used[FILL], rgba),
+                    output_spec(self.project, record.asset_type, FILL),
+                )
+        except ImageLoadError as error:
+            self.statusBar().showMessage(str(error), 8000)
+            others, partner, index = [], None, 0
+        self._sources = {n: v for n, v in self._sources.items() if n in used.values()}
+        self.session.set_related(Related(tuple(others), index, partner))
+        self.export_panel.show_set(self._describe_set(members, record))
+
+    def _describe_set(self, members: dict[str, list[str]], record: ImageRecord) -> str:
+        have = ", ".join(members)
+        missing = [p for p in KINDS[record.asset_type].parts if p not in members]
+        doubles = [part for part, names in members.items() if len(names) > 1]
+        if doubles:
+            return (
+                f"More than one picture is marked {doubles[0]}: "
+                f"{', '.join(members[doubles[0]])}. Change the part of one of them."
+            )
+        if is_matched(record.asset_type):
+            text = f"Pictures of this button: {have}."
+            if len(members) > 1:
+                text += " They share their settings and are saved together."
+            if missing:
+                text += f" None yet for: {', '.join(missing)}."
+            return text
+        if missing:
+            return (
+                f"No {missing[0]} with this name yet. Any fill works with any frame, "
+                "so you can also use one from another bar."
+            )
+        return "Has both a frame and a fill. Try them together in the stretch test."
+
+    def _save_set(self, image_name: str) -> list[str]:
+        """Save every picture of a matched set together."""
+        members = self._members(image_name)
+        for part, names in members.items():
+            if len(names) > 1:
+                QMessageBox.warning(
+                    self,
+                    "Couldn't save the button",
+                    f"More than one picture is marked {part}: {', '.join(names)}. "
+                    "Change the part of one of them in the Save tab.",
+                )
+                return []
+        record = self._record_for(image_name)
+        try:
+            names = [names[0] for names in members.values()]
+            images = []
+            for name in names:
+                rgba = self._source(name)
+                images.append((rgba, self._steps_for(name, rgba)))
+        except ImageLoadError as error:
+            QMessageBox.warning(self, "Couldn't save the button", str(error))
+            return []
+        spec = output_spec(self.project, record.asset_type, record.part)
+        done = apply_set(images, spec)
+        return self._store(
+            [
+                (name, pieces, steps)
+                for name, pieces, (_, steps) in zip(names, done, images, strict=True)
+            ]
+        )
 
     def _export(self) -> None:
         if self.project is None or self._image_name is None:
@@ -458,15 +677,20 @@ class MainWindow(QMainWindow):
                 "Open a project and an image before saving an asset.", 8000
             )
             return
-        saved = self._save_assets(
-            self._image_name, self.session.final_pieces(), self.session.steps
-        )
+        record, steps = self._record(), self.session.steps
+        if is_matched(record.asset_type) and not steps.sheet.enabled:
+            saved = self._save_set(self._image_name)
+        else:
+            pieces = self.session.final_pieces()
+            saved = self._store([(self._image_name, pieces, steps)])
         if not saved:
             return
-        steps, asset_type = self.session.steps, self._record().asset_type
-        if steps.sheet.enabled or not self._is_sheet:  # not a sheet saved whole
-            self._work.usual[asset_type] = usual_from(steps)
-            self._work.last_type = asset_type
+        # A sheet saved whole isn't a pattern to follow, and a fill isn't one for bars.
+        whole_sheet = self._is_sheet and not steps.sheet.enabled
+        if not whole_sheet and record.part != FILL:
+            self._work.usual[record.asset_type] = usual_from(steps)
+            if record.asset_type not in KINDS:  # those are known by their file names
+                self._work.last_type = record.asset_type
         self._refresh_images()
         if len(saved) == 1:
             text = f"Saved {saved[0]}.png"
@@ -478,39 +702,61 @@ class MainWindow(QMainWindow):
         )
         self.statusBar().showMessage(f"{text.rstrip(',')}.", 8000)
 
-    def _save_assets(
-        self, image_name: str, pieces: list[Piece], steps: Steps
-    ) -> list[str]:
-        """Save one image's assets. Returns their IDs, or nothing if cancelled."""
-        record = self._record_for(image_name)
+    def _store(self, jobs: list[tuple[str, list[Piece], Steps]]) -> list[str]:
+        """Save the assets made from some images of one type, all together.
+
+        Each job is an image's name, its finished pieces and its steps. Returns the
+        saved IDs, or nothing if it was cancelled or failed.
+        """
+        ids: dict[str, list[str]] = {}
+        assets, frames, details, cut = [], {}, {}, []
         try:
-            base = make_asset_id(record.asset_type, record.asset_name)
-            assets = piece_ids(base, pieces)
-            if not assets:
-                raise ProjectError(f"Every cell of {image_name} is empty.")
-            ids = [asset_id for asset_id, _ in assets]
-            existing = [i for i in ids if asset_exists(self.project, i)]
-            cut = [str(piece.number) for piece in pieces if piece.is_cut]
-            if (existing or cut) and not self._may_save(image_name, existing, cut):
+            for image_name, pieces, steps in jobs:
+                record = self._record_for(image_name)
+                base = element = make_asset_id(record.asset_type, record.asset_name)
+                if record.part:
+                    base += f"_{record.part}"
+                made = piece_ids(base, pieces)
+                if not made:
+                    raise ProjectError(f"Every cell of {image_name} is empty.")
+                ids[image_name] = [asset_id for asset_id, _ in made]
+                assets += made
+                frames.update(piece_frames(base, pieces, steps.frame))
+                cut += [str(piece.number) for piece in pieces if piece.is_cut]
+                for asset_id in ids[image_name]:
+                    if record.part:
+                        details[asset_id] = {"set": element, "part": record.part}
+                if len(pieces) == 1 and pieces[0].opening is not None:
+                    sides = ("left", "top", "right", "bottom")
+                    area = dict(zip(sides, pieces[0].opening, strict=True))
+                    details[ids[image_name][0]]["fill_area"] = area
+            saved = [asset_id for asset_id, _ in assets]
+            existing = [i for i in saved if asset_exists(self.project, i)]
+            if (existing or cut) and not self._may_save(list(ids), existing, cut):
                 return []
-            frames = piece_frames(base, pieces, steps.frame)
-            export_assets(self.project, record.asset_type, assets, frames)
+            asset_type = self._record_for(jobs[0][0]).asset_type
+            export_assets(self.project, asset_type, assets, frames, details=details)
             update_package(self.project)
         except ProjectError as error:
             QMessageBox.warning(self, "Couldn't save the asset", str(error))
             return []
         # An ID belongs to the image that saved it last.
-        for name, other in self._work.images.items():
-            kept = tuple(i for i in other.exported_ids if i not in ids)
+        older = []
+        for name, other in list(self._work.images.items()):
+            kept = tuple(i for i in other.exported_ids if i not in saved)
+            if name in ids:
+                older += kept
             self._work.images[name] = replace(other, exported_ids=kept)
-        self._work.images[image_name] = replace(
-            record, exported_ids=tuple(ids), touched=True
-        )
+        for (name, _, steps) in jobs:
+            self._work.images[name] = replace(
+                self._record_for(name),
+                steps=steps,
+                exported_ids=tuple(ids[name]),
+                touched=True,
+            )
         self._save_soon()
-        self._offer_cleanup(
-            image_name, [i for i in record.exported_ids if i not in ids]
-        )
-        return ids
+        self._offer_cleanup(", ".join(ids), older)
+        return saved
 
     def _offer_cleanup(self, image_name: str, older: list[str]) -> None:
         """Offer to delete what an image was saved as before, such as a whole sheet."""
@@ -556,8 +802,9 @@ class MainWindow(QMainWindow):
     def _use_usual_settings(self) -> None:
         source = self.session.source
         if source is not None:
+            record = self._record()
             self.session.change(
-                self._starting_steps(source, self._record().asset_type)
+                self._starting_steps(source, record.asset_type, record.part)
             )
 
     def _forget_usual_settings(self) -> None:
@@ -568,7 +815,9 @@ class MainWindow(QMainWindow):
             "New images will start with ArtSuite's own settings again.", 8000
         )
 
-    def _may_save(self, image_name: str, existing: list[str], cut: list[str]) -> bool:
+    def _may_save(
+        self, image_names: list[str], existing: list[str], cut: list[str]
+    ) -> bool:
         """Ask before replacing assets or saving images that look cut off."""
         text = []
         if existing:
@@ -584,14 +833,15 @@ class MainWindow(QMainWindow):
                     f"{len(existing)} of these assets already exist, "
                     f"{existing[0]} to {existing[-1]}."
                 )
-            if owners == {image_name}:
+            if owners and owners <= set(image_names):
                 text[-1] += " It was" if len(existing) == 1 else " They were"
-                text[-1] += " saved from this same image."
+                same = "image" if len(image_names) == 1 else "set of images"
+                text[-1] += f" saved from this same {same}."
             elif owners:
                 text[-1] += f" Made from {', '.join(sorted(owners))}."
         if cut:
             text.append(
-                f"Artwork touches a grid line in {image_name}, so part may be "
+                f"Artwork touches a grid line in {image_names[0]}, so part may be "
                 f"missing: {', '.join(cut)}."
             )
         text.append(
@@ -640,17 +890,22 @@ class MainWindow(QMainWindow):
                 problems.append(name)
                 continue
             adapted = steps_for_another(steps, self._found_colours(rgba))
-            self._work.images[name] = replace(
-                self._record_for(name),
-                steps=adapted,
-                asset_type=asset_type,
-                touched=True,
-            )
+            record = self._record_for(name)
+            if record.asset_type != asset_type:
+                who = as_type(asset_type, suggest_name(name))
+                record = replace(
+                    record, asset_type=asset_type, asset_name=who.name, part=who.part
+                )
+            self._work.images[name] = replace(record, steps=adapted, touched=True)
             self._save_soon()
             done += 1
             if save_too:
-                pieces = apply_steps(rgba, adapted, output_spec(self.project, asset_type))
-                saved = self._save_assets(name, pieces, adapted)
+                if is_matched(asset_type) and not adapted.sheet.enabled:
+                    saved = self._save_set(name)
+                else:
+                    spec = output_spec(self.project, asset_type, record.part)
+                    pieces = apply_steps(rgba, adapted, spec)
+                    saved = self._store([(name, pieces, adapted)])
                 count += len(saved)
                 if not saved:
                     problems.append(name)
@@ -794,13 +1049,19 @@ class MainWindow(QMainWindow):
         self.background_panel.set_image(rgba)
         record = self._record()
         self.export_panel.show_asset(
-            self.project, (width, height), record.asset_type, record.asset_name
+            self.project,
+            (width, height),
+            record.asset_type,
+            record.asset_name,
+            record.part,
         )
-        start = self._starting_steps(rgba, record.asset_type)
+        start = self._start_for(path.name, rgba)
         self.resize_panel.set_active(True)
         self.sheet_panel.setEnabled(True)
         self.frame_panel.set_active(True)
-        self.session.open(rgba, start, record.steps if record.touched else None, self._spec())
+        steps = record.steps if record.touched else None
+        self.session.open(rgba, start, steps, self._spec())
+        self._relate()
         self._refresh_images()
         self.info_panel.show_image(path.name, width, height, has_transparency(rgba))
         self._update_title()
@@ -874,19 +1135,20 @@ class MainWindow(QMainWindow):
         sharpening = 0 if self._spec().pixel_art else PAINTED_SHARPEN
         return ResizeSettings(True, sharpen=sharpening)
 
-    def _starting_steps(self, rgba: np.ndarray, asset_type: str) -> Steps:
+    def _starting_steps(self, rgba: np.ndarray, asset_type: str, part: str) -> Steps:
         """The project's usual steps for this type, fitted to what is in the image."""
         colours = self._found_colours(rgba)
         grid = guess_grid(rgba, BackgroundSettings(colours))
+        if asset_type in KINDS:
+            grid = None  # rivets and gaps can look like a sheet
         self._is_sheet = grid is not None
         if self.project is None:
             sheet = SheetSettings(False, *(grid or (4, 4)))
             return Steps(BackgroundSettings(colours), sheet)
-        usual = self._work.usual.get(asset_type)
+        usual = None if part == FILL else self._work.usual.get(asset_type)
         if usual is None:
-            # A frame's empty middle is background too, though it is enclosed.
-            background = BackgroundSettings(connected_only=asset_type != "frame")
-            usual = Steps(background, resize=self._starting_resize())
+            sharpen = 0 if self.project.is_pixel_art else PAINTED_SHARPEN
+            usual = starting_steps(asset_type, part, sharpen)
         return start_from(usual, colours, grid)
 
     def _found_colours(self, rgba: np.ndarray) -> tuple[str, ...]:

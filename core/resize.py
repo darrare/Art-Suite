@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image
 
 from core.background import hex_to_rgb
+from core.frame import FRAME_LAYOUT
 from core.outline import OutlineSettings, add_outline
 
 Size = tuple[int, int]
@@ -49,6 +50,14 @@ class ResizeSettings:
 
 
 @dataclass(frozen=True)
+class Fit:
+    """The area of an image to use, and the size to treat that area as."""
+
+    box: tuple[int, int, int, int]  # left, top, right, bottom
+    size: Size
+
+
+@dataclass(frozen=True)
 class OutputSpec:
     """What the project asks of the asset being made."""
 
@@ -56,7 +65,9 @@ class OutputSpec:
     pixel_art: bool = False
     colours: tuple[str, ...] = ()
     max_colours: int | None = None
-    is_frame: bool = False  # frames end at their own edges, with no empty space
+    is_frame: bool = False  # stretchable, ending at its own edges
+    layout: str = FRAME_LAYOUT  # how to place the guides of a stretchable image
+    has_opening: bool = False  # a bar's frame, with a fill inside
 
 
 def output_size(settings: ResizeSettings, spec: OutputSpec, source: Size) -> Size:
@@ -71,17 +82,21 @@ def finish_asset(
     settings: ResizeSettings,
     spec: OutputSpec,
     outline: OutlineSettings = OutlineSettings(),
+    fit: Fit | None = None,
 ) -> np.ndarray:
-    """Trim, resize, sharpen, outline and limit colours, in that order."""
+    """Trim, resize, sharpen, outline and limit colours, in that order.
+
+    ``fit`` replaces trimming, for images that must match others.
+    """
     result = rgba
     # Shrink the subject a little so that its outline fits inside the asset.
     settings = replace(settings, margin=settings.margin + outline.width)
     if settings.enabled:
         size = settings.size or spec.size
         if spec.pixel_art:
-            result = _resize_pixel_art(rgba, settings, size, spec.is_frame)
+            result = _resize_pixel_art(rgba, settings, size, spec.is_frame, fit)
         else:
-            result = _resize_smooth(rgba, settings, size, spec.is_frame)
+            result = _resize_smooth(rgba, settings, size, spec.is_frame, fit)
     result = sharpen(result, settings.sharpen)
     result = add_outline(result, outline, hard_edges=spec.pixel_art)
     if settings.enabled and spec.pixel_art:
@@ -150,7 +165,9 @@ def _to_lab(rgb: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(scaled, cv2.COLOR_RGB2LAB)[0]
 
 
-def _content_box(rgba: np.ndarray, trim: bool) -> tuple[int, int, int, int] | None:
+def content_box(
+    rgba: np.ndarray, trim: bool = True
+) -> tuple[int, int, int, int] | None:
     """Left, top, right and bottom of the part to use, or None if it is empty."""
     visible = rgba[..., 3] >= VISIBLE_ALPHA
     if not visible.any():
@@ -182,17 +199,24 @@ def _place(
 
 
 def _resize_smooth(
-    rgba: np.ndarray, settings: ResizeSettings, size: Size, tight: bool = False
+    rgba: np.ndarray,
+    settings: ResizeSettings,
+    size: Size,
+    tight: bool,
+    fit: Fit | None,
 ) -> np.ndarray:
-    box = _content_box(rgba, settings.trim)
+    box = fit.box if fit else content_box(rgba, settings.trim)
     if box is None:
         return np.zeros((size[1], size[0], 4), np.uint8)
     left, top, right, bottom = box
     room_x, room_y, margin = _room(size, settings.margin)
-    scale = min(room_x / (right - left), room_y / (bottom - top))
+    width, height = fit.size if fit else (right - left, bottom - top)
+    scale = min(room_x / width, room_y / height)
+    if tight and settings.size is None:
+        scale = min(scale, 1)  # the game stretches it, so enlarging only blurs
     target = (
-        min(max(round((right - left) * scale), 1), room_x),
-        min(max(round((bottom - top) * scale), 1), room_y),
+        min(max(round(width * scale), 1), room_x),
+        min(max(round(height * scale), 1), room_y),
     )
     part = rgba[top:bottom, left:right].astype(np.float32)
     alpha = part[..., 3] / 255
@@ -213,15 +237,23 @@ def _resize_smooth(
 
 
 def _resize_pixel_art(
-    rgba: np.ndarray, settings: ResizeSettings, size: Size, tight: bool = False
+    rgba: np.ndarray,
+    settings: ResizeSettings,
+    size: Size,
+    tight: bool,
+    fit: Fit | None,
 ) -> np.ndarray:
-    box = _content_box(rgba, settings.trim)
+    box = fit.box if fit else content_box(rgba, settings.trim)
     if box is None:
         return np.zeros((size[1], size[0], 4), np.uint8)
     left, top, right, bottom = box
     room_x, room_y, margin = _room(size, settings.margin)
-    fit = max((right - left) / room_x, (bottom - top) / room_y)
-    block = max(settings.block, fit)  # a finer grid wouldn't fit in the output
+    width, height = fit.size if fit else (right - left, bottom - top)
+    right, bottom = left + width, top + height
+    least = max(width / room_x, height / room_y)
+    if tight and settings.size is None:
+        least = max(least, 1)  # the game stretches it, so don't enlarge it
+    block = max(settings.block, least)  # a finer grid wouldn't fit in the output
 
     start_x = left - (settings.shift_x / 100 % 1) * block
     start_y = top - (settings.shift_y / 100 % 1) * block

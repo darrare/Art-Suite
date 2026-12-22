@@ -53,6 +53,12 @@ def test_steps_survive_save_and_load(project: Project) -> None:
             ("sprite_gold_ring_01", "sprite_gold_ring_02"),
             touched=True,
         ),
+        "hover.png": ImageRecord(
+            Steps(frame=FrameSettings(fill_inset=(0.1, 0.25))),
+            "button",
+            "play",
+            part="hover",
+        ),
         "plain é.jpg": ImageRecord(),
     }
     work = Work(images, {"frame": Steps(outline=OutlineSettings(1))}, "frame")

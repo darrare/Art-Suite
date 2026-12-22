@@ -33,6 +33,9 @@ TYPE_LABELS = {
     PromptType.ICON: "Icon",
     PromptType.TILE: "Tile (repeating surface)",
     PromptType.FRAME: "Frame (menu border)",
+    PromptType.BUTTON: "Button",
+    PromptType.BAR: "Bar frame (health, mana)",
+    PromptType.BAR_FILL: "Bar fill (the coloured part)",
     PromptType.SPRITE: "Sprite (character or object)",
     PromptType.SHEET: "Sheet of 16 icons",
 }
@@ -40,6 +43,9 @@ SUBJECT_HINTS = {
     PromptType.ICON: "a copper ore chunk",
     PromptType.TILE: "mossy cobblestone",
     PromptType.FRAME: "carved oak with iron corners",
+    PromptType.BUTTON: "polished oak with a brass edge",
+    PromptType.BAR: "dark iron with small rivets",
+    PromptType.BAR_FILL: "glowing red liquid",
     PromptType.SPRITE: "a wooden treasure chest",
     PromptType.SHEET: "16 different healing and mana potions",
 }

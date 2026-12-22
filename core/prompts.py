@@ -28,6 +28,9 @@ class PromptType(Enum):
     ICON = "icon"
     TILE = "tile"
     FRAME = "frame"
+    BUTTON = "button"
+    BAR = "bar"
+    BAR_FILL = "bar_fill"
     SPRITE = "sprite"
     SHEET = "sheet"
 
@@ -124,6 +127,25 @@ def suggest_type_text(project: Project, prompt_type: PromptType) -> str:
             "thick. The middle is empty and shows only the background, and "
             "there is a margin around the outside."
         ),
+        PromptType.BUTTON: (
+            "One blank game button, a wide rectangle about three times as wide as it "
+            "is tall, perfectly straight, with its sides parallel to the image "
+            "edges. All four corners match. The face is plain and even, with nothing "
+            "on it, because text is added later. There is an empty margin on every "
+            "side."
+        ),
+        PromptType.BAR: (
+            "The empty frame of a game status bar, long and narrow, about six times "
+            "as wide as it is tall, perfectly straight and level. Both ends match. "
+            "Its long opening is a plain rectangle, completely empty, and shows only "
+            "the background. There is an empty margin on every side."
+        ),
+        PromptType.BAR_FILL: (
+            "Only the coloured filling of a game status bar: one long, narrow, plain "
+            "rectangular strip, about eight times as wide as it is tall, perfectly "
+            "straight and level, the same from one end to the other. No frame, "
+            "border or end caps. There is an empty margin on every side."
+        ),
         PromptType.SPRITE: (
             "A single character or object, upright and centred. All of it is "
             "visible from top to bottom, with an empty margin on every side."
@@ -136,7 +158,9 @@ def suggest_type_text(project: Project, prompt_type: PromptType) -> str:
         ),
     }[prompt_type]
     # A sheet is cut into icons, so it is judged at icon size.
-    size_key = "icon" if prompt_type is PromptType.SHEET else prompt_type.value
+    size_key = {PromptType.SHEET: "icon", PromptType.BAR_FILL: "bar"}.get(
+        prompt_type, prompt_type.value
+    )
     width, height = project.asset_sizes[size_key]
     if min(width, height) <= 64:
         text += (

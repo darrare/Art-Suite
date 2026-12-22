@@ -42,7 +42,8 @@ class Piece:
 
     ``pixels`` is None for an empty cell. ``is_cut`` means the artwork runs into
     the edge of its cell, so part of it is probably missing. Frames also carry the
-    ``guides`` they stretch by and the ``angle`` they were turned.
+    ``guides`` they stretch by and the ``angle`` they were turned, and a bar's frame
+    the ``opening`` its fill goes in, as distances from its edges.
     """
 
     pixels: np.ndarray | None
@@ -50,6 +51,7 @@ class Piece:
     is_cut: bool = False
     guides: Guides | None = None
     angle: float = 0.0
+    opening: Guides | None = None
 
 
 def cell_boxes(settings: SheetSettings, width: int, height: int) -> list[Box]:

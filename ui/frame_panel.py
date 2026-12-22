@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from core.frame import (
     CLEAR,
+    FILL_LAYOUT,
     KEEP,
     MAX_ANGLE,
     PLAIN,
@@ -36,6 +37,7 @@ from core.frame import (
     guides_to_fractions,
 )
 from core.project import Size
+from core.resize import OutputSpec
 
 SIDE_LABELS = (("Stretch", STRETCH), ("Repeat", TILE), ("Repeat to fit", TILE_FIT))
 CENTRE_LABELS = (
@@ -64,6 +66,7 @@ class FramePanel(QScrollArea):
         self._guides: Guides | None = None
         self._size: Size = (1, 1)
         self._angle = 0.0
+        self._opening: Guides | None = None
         self._showing = False  # True while displaying values, not editing them
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -75,7 +78,7 @@ class FramePanel(QScrollArea):
         self._not_frame = QWidget()
         other = QVBoxLayout(self._not_frame)
         other.setContentsMargins(0, 0, 0, 0)
-        hint = QLabel("These tools are for menu borders, panels and buttons.")
+        hint = QLabel("These tools are for menu borders, panels, buttons and bars.")
         hint.setWordWrap(True)
         other.addWidget(hint)
         self.make_frame = QPushButton("This image is a frame")
@@ -161,6 +164,29 @@ class FramePanel(QScrollArea):
         )
         self.clean.toggled.connect(lambda on: self._change(clean=on))
         options.addWidget(self.clean)
+        self._bar_options = QWidget()
+        bar = QVBoxLayout(self._bar_options)
+        bar.setContentsMargins(0, 0, 0, 0)
+        self.auto_inset = QCheckBox("Find where the fill goes")
+        self.auto_inset.setToolTip(
+            "Measures the empty opening inside the frame. Turn it off to set it "
+            "yourself, such as when the frame's middle is painted."
+        )
+        self.auto_inset.toggled.connect(self._auto_inset_edited)
+        bar.addWidget(self.auto_inset)
+        inset_form = QFormLayout()
+        self.inset_x, self.inset_y = QSpinBox(), QSpinBox()
+        for box, label in (
+            (self.inset_x, "Fill from sides"),
+            (self.inset_y, "Fill from top"),
+        ):
+            box.setRange(0, 2048)
+            box.setSuffix(" px")
+            box.setToolTip("How far in from the frame's edge the coloured part starts.")
+            box.valueChanged.connect(self._inset_edited)
+            inset_form.addRow(label, box)
+        bar.addLayout(inset_form)
+        options.addWidget(self._bar_options)
         self.test_button = QPushButton("Stretch test...")
         self.test_button.setToolTip(
             "Opens a window that shows the frame at any size, as Godot draws it."
@@ -193,12 +219,18 @@ class FramePanel(QScrollArea):
         """Turn the panel on for an open image, or off when there is none."""
         self.widget().setEnabled(active)
 
-    def show_settings(self, settings: FrameSettings, is_frame: bool) -> None:
+    def show_settings(self, settings: FrameSettings, spec: OutputSpec) -> None:
         """Display settings, such as after an undo."""
         self._settings = settings
         self._showing = True
-        self._not_frame.setVisible(not is_frame)
-        self._tools.setVisible(is_frame)
+        self._not_frame.setVisible(not spec.is_frame)
+        self._tools.setVisible(spec.is_frame)
+        self._bar_options.setVisible(spec.has_opening)
+        self.auto_inset.setChecked(settings.fill_inset is None)
+        for box in (self.inset_x, self.inset_y):
+            box.setEnabled(settings.fill_inset is not None)
+        for box in (self.horizontal, self.vertical):
+            box.setEnabled(spec.layout != FILL_LAYOUT)  # Godot only stretches fills
         self.enabled_box.setChecked(settings.enabled)
         self._options.setEnabled(settings.enabled)
         self.auto_angle.setChecked(settings.angle is None)
@@ -225,11 +257,21 @@ class FramePanel(QScrollArea):
         self.centre_colour.setIcon(icon)
         self._showing = False
 
-    def show_result(self, guides: Guides | None, size: Size, angle: float) -> None:
+    def show_result(
+        self,
+        guides: Guides | None,
+        size: Size,
+        angle: float,
+        opening: Guides | None = None,
+    ) -> None:
         """Display what was measured, and the guides in finished pixels."""
         self._guides, self._size, self._angle = guides, size, angle
+        self._opening = opening
         self._showing = True
         self.angle.setValue(angle)
+        if opening is not None:
+            self.inset_x.setValue(opening[0])
+            self.inset_y.setValue(opening[1])
         for box, value in zip(self.margins, guides or (0, 0, 0, 0), strict=True):
             box.setValue(value)
         self.test_button.setEnabled(guides is not None)
@@ -259,6 +301,21 @@ class FramePanel(QScrollArea):
             self._change(guides=None)
         else:
             self._change(guides=guides_to_fractions(self._guides, *self._size))
+
+    def _auto_inset_edited(self, on: bool) -> None:
+        if on or self._opening is None:
+            self._change(fill_inset=None)
+        else:
+            self._use_inset(self._opening[0], self._opening[1], "")
+
+    def _inset_edited(self) -> None:
+        if not self._showing:
+            self._use_inset(self.inset_x.value(), self.inset_y.value(), "fill_inset")
+
+    def _use_inset(self, across: int, down: int, key: str) -> None:
+        width, height = self._size
+        inset = (min(across / width, 0.5), min(down / height, 0.5))
+        self._change(key, fill_inset=inset)
 
     def _margins_edited(self) -> None:
         if not self._showing:

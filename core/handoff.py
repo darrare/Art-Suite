@@ -34,6 +34,7 @@ ASSETS_FILE, PROMPTS_FILE = "ASSETS.md", "PROMPTS.md"
 NO_DESCRIPTION = "*(no description, look at the picture)*"
 MAX_DESCRIPTION = 200
 _STRETCH_NUMBERS = {TILE: 1, TILE_FIT: 2}  # Godot's names for these; stretch is 0
+_STATES = ("normal", "hover", "pressed", "disabled")
 _SIDE_WORDS = {TILE: "repeat", TILE_FIT: "repeat to fit"}
 Entries = dict[str, dict[str, Any]]
 
@@ -67,7 +68,7 @@ def update_package(project: Project) -> None:
     try:
         for path, text in texts.items():
             _write(path, text)
-        for old in folder.glob("ui_frame_*.tres"):  # generated for a removed frame
+        for old in folder.glob("ui_*.tres"):  # generated for a removed asset
             if old not in texts:
                 old.unlink()
     except OSError as error:
@@ -138,6 +139,11 @@ def stylebox_text(asset_id: str, entry: dict[str, Any]) -> str:
             lines.append(f"axis_stretch_{axis} = {number}")
     if not frame["draw_center"]:
         lines.append("draw_center = false")
+    if entry["type"] == "button":  # room for text, which may overlap the corners
+        for side in ("top", "bottom"):
+            lines.append(
+                f"content_margin_{side} = {float(round(frame['margins'][side] * 0.4))}"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -345,6 +351,177 @@ add_child(frame)
     return parts
 
 
+def _sets(entries: Entries) -> dict[str, dict[str, dict[str, Any]]]:
+    """Entries grouped by the element they belong to, then by part."""
+    sets: dict[str, dict[str, dict[str, Any]]] = {}
+    for asset_id, entry in entries.items():
+        name, part = entry.get("set", asset_id), entry.get("part", "")
+        sets.setdefault(name, {})[part] = {"id": asset_id, **entry}
+    return sets
+
+
+def _buttons(entries: Entries, pixel: bool) -> list[str]:
+    sets = _sets(entries)
+    # The fullest set makes the best example.
+    name = max(sets, key=lambda n: sum("stylebox" in e for e in sets[n].values()))
+    parts = {part: e for part, e in sets[name].items() if "stylebox" in e}
+    text = [
+        "## Buttons",
+        "Blank buttons that can be **any size**. Godot adds the text. Each has one "
+        "picture per state, all lined up, so nothing moves when the state changes.",
+    ]
+    if parts:
+        first = next(iter(parts.values()))
+        least = smallest_size(tuple(first["frame"]["margins"].values()))
+        styles = "\n".join(
+            f'button.add_theme_stylebox_override("{part or "normal"}", '
+            f'load("{GAME_PATH}/{e["stylebox"]}"))'
+            for part, e in sorted(
+                parts.items(), key=lambda pair: _STATES.index(pair[0] or "normal")
+            )
+        )
+        text += [
+            f"""```gdscript
+var button := Button.new()
+button.text = "Play"
+{styles}
+button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+button.custom_minimum_size = Vector2({max(200, least[0] * 2)}, {max(least[1], 48)})
+add_child(button)
+```""",
+            "- To use one look everywhere, put these styles in a `Theme` instead of on "
+            "each button.\n"
+            "- If a state has no picture, use the `normal` style for it. Don't leave it "
+            "out, or Godot's grey default appears.\n"
+            "- The game needs some way to show keyboard or controller focus. The empty "
+            "`focus` style above hides Godot's outline, so only use it in a mouse or "
+            "touch game.\n"
+            "- Always set a `custom_minimum_size` at least as big as the smallest size "
+            "listed, and never use `scale`. Smaller buttons would distort.\n"
+            "- Keep the margins and side modes in the `.tres` files as they are.",
+        ]
+    rows = [
+        "| Button | State | ID | What it shows | Picture | Smallest size |",
+        "|---|---|---|---|---|---|",
+    ]
+    for set_name, states in sets.items():
+        for part, entry in states.items():
+            least = "can't be stretched"
+            if "frame" in entry:
+                least = "x".join(
+                    map(str, smallest_size(tuple(entry["frame"]["margins"].values())))
+                )
+            rows.append(
+                f"| `{set_name}` | {part or 'normal'} | `{entry['id']}` | "
+                f"{_cell(entry)} | {entry['width']}x{entry['height']} | {least} |"
+            )
+    text.append(
+        "\n".join(rows) + f"\n\nEach one is `{GAME_PATH}/assets/<ID>.png`, with its "
+        "style in `<ID>.tres`."
+    )
+    return text
+
+
+def _bars(entries: Entries, pixel: bool) -> list[str]:
+    frames = {i: e for i, e in entries.items() if e.get("part") == "frame"}
+    fills = {i: e for i, e in entries.items() if e.get("part") == "fill"}
+    text = [
+        "## Bars",
+        "For health, mana, progress and so on. A bar is a **frame** with a **fill** "
+        "inside. Any fill works with any frame, so one frame can serve several bars.",
+    ]
+    ready = {i: e for i, e in frames.items() if "frame" in e and "fill_area" in e}
+    if ready:
+        frame_id, frame = _example(ready)
+        same_set = [i for i, e in fills.items() if e["set"] == frame["set"]]
+        fill = fills[(same_set or list(fills))[0]] if fills else None
+        text += [_bar_code(frame, fill)]
+        text.append(
+            "- Change `fill.value` to fill the bar, from 0 to 100.\n"
+            "- The four `offset` values are the frame's fill area from the table. They "
+            "stay the same at every size.\n"
+            "- To resize, change `custom_minimum_size` of the outer `Control`. Never "
+            "use `scale`.\n"
+            "- If a fill is missing, ask the owner for one. Until then, use a "
+            "`ColorRect` in its place and change its width."
+        )
+    rows = [
+        "| ID | Part | What it shows | Picture | Margins: left, top, right, bottom | "
+        "Fill area: left, top, right, bottom | Middle |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for asset_id, entry in (frames | fills).items():
+        margins = area = middle = "-"
+        if "frame" in entry:
+            margins = ", ".join(map(str, entry["frame"]["margins"].values()))
+        if "fill_area" in entry:
+            area = ", ".join(map(str, entry["fill_area"].values()))
+            if "frame" in entry:
+                middle = "empty" if entry["frame"]["center_is_empty"] else "filled"
+        rows.append(
+            f"| `{asset_id}` | {entry['part']} | {_cell(entry)} | "
+            f"{entry['width']}x{entry['height']} | {margins} | {area} | {middle} |"
+        )
+    text.append("\n".join(rows) + f"\n\nEach one is `{GAME_PATH}/assets/<ID>.png`.")
+    return text
+
+
+def _bar_code(frame: dict[str, Any], fill: dict[str, Any] | None) -> str:
+    """Sample code for a bar, with its layers in the right order."""
+    area, edge = frame["fill_area"], frame["frame"]
+    margins = edge["margins"]
+    least = smallest_size(tuple(margins.values()))
+    size = (max(frame["width"], least[0] * 2), max(frame["height"], least[1]))
+    lines = [
+        "```gdscript",
+        "var bar := Control.new()",
+        f"bar.custom_minimum_size = Vector2({size[0]}, {size[1]})",
+        "bar.size = bar.custom_minimum_size",
+        "add_child(bar)",
+    ]
+    inner = []
+    if fill is not None:
+        inner = [
+            "",
+            "var fill := TextureProgressBar.new()",
+            f'fill.texture_progress = load("{GAME_PATH}/{fill["file"]}")',
+            "fill.nine_patch_stretch = true",
+        ]
+        if "frame" in fill:
+            inner += [
+                f"fill.stretch_margin_{side} = {value}"
+                for side, value in fill["frame"]["margins"].items()
+            ]
+        inner += [
+            "fill.value = 65",
+            "bar.add_child(fill)",
+            "fill.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)",
+            f"fill.offset_left = {area['left']}",
+            f"fill.offset_top = {area['top']}",
+            f"fill.offset_right = {-area['right']}",
+            f"fill.offset_bottom = {-area['bottom']}",
+        ]
+    outer = [
+        "",
+        "var frame := NinePatchRect.new()",
+        f'frame.texture = load("{GAME_PATH}/{frame["file"]}")',
+        *(f"frame.patch_margin_{side} = {value}" for side, value in margins.items()),
+        f"frame.axis_stretch_horizontal = {_mode_constant(edge['horizontal'])}",
+        f"frame.axis_stretch_vertical = {_mode_constant(edge['vertical'])}",
+        f"frame.draw_center = {str(edge['draw_center']).lower()}",
+        "bar.add_child(frame)",
+        "frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)",
+    ]
+    # An empty frame covers the fill's edges. A painted one would hide the fill.
+    lines += inner + outer if edge["center_is_empty"] else outer + inner
+    order = (
+        "The frame is added last, so it covers the edges of the fill."
+        if edge["center_is_empty"]
+        else "This frame's middle is painted, so the fill is added after it, on top."
+    )
+    return "\n".join([*lines, "```"]) + f"\n\n{order}"
+
+
 def _mode_constant(mode: str) -> str:
     name = {TILE: "TILE", TILE_FIT: "TILE_FIT"}.get(mode, "STRETCH")
     return f"NinePatchRect.AXIS_STRETCH_MODE_{name}"
@@ -385,6 +562,8 @@ _SECTIONS: dict[str, Callable[[Entries, bool], list[str]]] = {
     "icon": _icons,
     "tile": _tiles,
     "frame": _frames,
+    "button": _buttons,
+    "bar": _bars,
     "sprite": _sprites,
 }
 
@@ -439,6 +618,26 @@ def prompts_text(manifest: dict[str, Any]) -> str:
                 f"`{_example(frames)[0]}` as its border and a grid of slots, 4 across. "
                 f"Fill the slots with {which}, and show an item's name when the "
                 "mouse is over it. Take the names from the descriptions.",
+            )
+        )
+    if by_type["button"]:
+        names = ", ".join(f"`{name}`" for name in _sets(by_type["button"]))
+        prompts.append(
+            (
+                "Style the buttons",
+                f"{start} Make a Theme that gives every Button in the game the look of "
+                f"one of these: {names}. Show me each one with its states first, so I "
+                "can choose.",
+            )
+        )
+    if by_type["bar"]:
+        names = ", ".join(f"`{asset_id}`" for asset_id in by_type["bar"])
+        prompts.append(
+            (
+                "Add a health bar",
+                f"{start} Make a reusable health bar scene from {names}, with a "
+                "function that sets the current and highest health. Put one in the top "
+                "left corner of my main scene.",
             )
         )
     if by_type["sprite"]:

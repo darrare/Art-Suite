@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSizePolicy,
+    QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -26,6 +27,8 @@ from core.frame import (
     stretch_frame,
     trial_sizes,
 )
+from core.sheet import Piece
+from core.ui_kit import bar_fill, draw_bar
 from ui.canvas import array_to_pixmap, checkerboard
 
 SMALLEST = "Smallest"
@@ -41,6 +44,9 @@ class _FrameView(QWidget):
         self.settings = FrameSettings()
         self.smooth = True
         self.frame_size = (1, 1)
+        self.opening: Guides | None = None  # bars only: where the fill goes
+        self.fill: Piece | None = None
+        self.value = 0.65  # how full a bar is
         self._drawn: QPixmap | None = None
         self._checker = checkerboard()
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -62,17 +68,25 @@ class _FrameView(QWidget):
             return
         ratio = self.devicePixelRatioF()
         if self._drawn is None:
-            self._drawn = array_to_pixmap(
-                stretch_frame(
-                    self.rgba,
-                    self.guides,
-                    self.settings.horizontal,
-                    self.settings.vertical,
-                    self.frame_size,
-                    self.settings.centre != CLEAR,
+            drawn = stretch_frame(
+                self.rgba,
+                self.guides,
+                self.settings.horizontal,
+                self.settings.vertical,
+                self.frame_size,
+                self.settings.centre != CLEAR,
+                self.smooth,
+            )
+            if self.opening is not None:
+                fill = bar_fill(
+                    self.fill.pixels if self.fill else None,
+                    self.fill.guides if self.fill else None,
+                    self.opening,
+                    (drawn.shape[1], drawn.shape[0]),
                     self.smooth,
                 )
-            )
+                drawn = draw_bar(drawn, fill, self.opening, self.value)
+            self._drawn = array_to_pixmap(drawn)
             self._drawn.setDevicePixelRatio(ratio)
         room = self.pixel_size()
         left = max(room[0] - self._drawn.width(), 0) // 2
@@ -117,6 +131,16 @@ class StretchWindow(QDialog):
             sizes.addWidget(box)
         sizes.addStretch()
         layout.addLayout(sizes)
+        self._bar_row = QWidget()
+        bar = QHBoxLayout(self._bar_row)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.addWidget(QLabel("How full"))
+        self.value_slider = QSlider(Qt.Orientation.Horizontal)
+        self.value_slider.setRange(0, 100)
+        self.value_slider.setValue(65)
+        self.value_slider.valueChanged.connect(self._value_changed)
+        bar.addWidget(self.value_slider)
+        layout.addWidget(self._bar_row)
         self.view = _FrameView()
         self.view.setMinimumSize(120, 100)
         layout.addWidget(self.view, 1)
@@ -125,10 +149,21 @@ class StretchWindow(QDialog):
         layout.addWidget(self._hint)
 
     def show_frame(
-        self, rgba: np.ndarray, guides: Guides, settings: FrameSettings, smooth: bool
+        self,
+        rgba: np.ndarray,
+        guides: Guides,
+        settings: FrameSettings,
+        smooth: bool,
+        opening: Guides | None = None,
+        fill: Piece | None = None,
     ) -> None:
-        """Show a finished frame, keeping the size being tested."""
+        """Show a finished frame, keeping the size being tested.
+
+        A bar's frame also has an ``opening``, and a ``fill`` if there is one.
+        """
         view = self.view
+        view.opening, view.fill = opening, fill
+        self._bar_row.setVisible(opening is not None)
         view.rgba, view.guides, view.settings = rgba, guides, settings
         view.smooth = smooth
         width, height = smallest_size(guides)
@@ -173,6 +208,10 @@ class StretchWindow(QDialog):
             box.setValue(value)
             box.blockSignals(False)
         self.view.frame_size = (self.width_box.value(), self.height_box.value())
+        self.view.refresh()
+
+    def _value_changed(self, value: int) -> None:
+        self.view.value = value / 100
         self.view.refresh()
 
     def _size_typed(self) -> None:

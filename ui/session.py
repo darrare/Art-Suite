@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 import numpy as np
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -10,9 +11,22 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from core.background import BackgroundSettings
 from core.resize import OutputSpec
 from core.sheet import Piece, contact_sheet
-from core.steps import History, Steps, apply_steps, cut_out, finish
+from core.steps import History, Steps, apply_steps, cut_out, finish, share_layout
 
 PREVIEW_DELAY_MS = 50
+
+
+@dataclass(frozen=True, eq=False)
+class Related:
+    """Other pictures that the open one has to go with.
+
+    ``others`` are the rest of a matched set in order, with the open image left out
+    of position ``index``. ``partner`` is the fill that goes in a bar's frame.
+    """
+
+    others: tuple[tuple[np.ndarray, BackgroundSettings], ...] = ()
+    index: int = 0
+    partner: tuple[np.ndarray, Steps, OutputSpec] | None = None
 
 
 class ImageSession(QObject):
@@ -29,7 +43,12 @@ class ImageSession(QObject):
         self.cut: np.ndarray | None = None  # full size, background removed
         self.result: np.ndarray | None = None  # the finished asset, or all of them
         self.pieces: list[Piece] = []  # what would be saved
+        self.partner: Piece | None = None  # the finished fill of a bar's frame
         self.spec = OutputSpec()
+        self._related = Related()
+        # Used by the worker only: finished work on related pictures.
+        self._other_cuts: list[tuple[np.ndarray, BackgroundSettings, np.ndarray]] = []
+        self._partner_made: tuple[object, Piece | None] = (None, None)
         self._cut_for: tuple[int, BackgroundSettings] | None = None
         self._start = Steps()
         self._history = History(self._start)
@@ -72,10 +91,18 @@ class ImageSession(QObject):
         self.cut = None
         self.result = None
         self.pieces = []
+        self.partner = None
+        self._related = Related()
         self.spec = spec
         self._start = start
         self._history = History(start if saved is None else saved)
         self._changed()
+
+    def set_related(self, related: Related) -> None:
+        """Say which other pictures the open image has to match."""
+        self._related = related
+        if self.source is not None:
+            self._changed()
 
     def close_image(self) -> None:
         """Stop working on the current image."""
@@ -83,6 +110,8 @@ class ImageSession(QObject):
         self.cut = None
         self.result = None
         self.pieces = []
+        self.partner = None
+        self._related = Related()
         self._history = History(Steps())
         self._latest += 1
         self._timer.stop()
@@ -142,7 +171,13 @@ class ImageSession(QObject):
             return
         self._busy = True
         self._pool.submit(
-            self._run, self._latest, self.source, self.cut, self.steps, self.spec
+            self._run,
+            self._latest,
+            self.source,
+            self.cut,
+            self.steps,
+            self.spec,
+            self._related,
         )
 
     def _run(
@@ -152,6 +187,7 @@ class ImageSession(QObject):
         cut: np.ndarray | None,
         steps: Steps,
         spec: OutputSpec,
+        related: Related,
     ) -> None:
         result, problem = None, ""
         try:
@@ -159,15 +195,46 @@ class ImageSession(QObject):
             key = (id(source), steps.background)
             if cut is None or self._cut_for != key:
                 cut = cut_out(source, steps)
-            pieces = finish(cut, steps, spec)
+            shared = None
+            if related.others and not steps.sheet.enabled:
+                cuts = self._cut_others(related, steps)
+                cuts.insert(related.index, cut)
+                shared = share_layout(cuts, related.index, steps, spec)
+            pieces = finish(cut, steps, spec, shared)
+            partner = self._finish_partner(related)
             if steps.sheet.enabled:
                 picture = contact_sheet(pieces, steps.sheet.columns)
             else:
                 picture = pieces[0].pixels
-            result = (picture, pieces)
+            result = (picture, pieces, partner)
         except Exception as error:  # noqa: BLE001 - shown to the user instead
             problem = f"{type(error).__name__}: {error}"
         self._finished.emit(number, (key, cut), result, problem)
+
+    def _cut_others(self, related: Related, steps: Steps) -> list[np.ndarray]:
+        kept = []
+        for source, background in related.others:
+            made = next(
+                (
+                    old[2]
+                    for old in self._other_cuts
+                    if old[0] is source and old[1] == background
+                ),
+                None,
+            )
+            if made is None:
+                made = cut_out(source, Steps(background))
+            kept.append((source, background, made))
+        self._other_cuts = kept
+        return [made for _, _, made in kept]
+
+    def _finish_partner(self, related: Related) -> Piece | None:
+        if related.partner is None:
+            return None
+        if self._partner_made[0] is not related.partner:
+            piece = apply_steps(*related.partner)[0]
+            self._partner_made = (related.partner, piece)
+        return self._partner_made[1]
 
     def _job_done(
         self, number: int, made: object, result: object, problem: str
@@ -182,6 +249,6 @@ class ImageSession(QObject):
             self.failed.emit(problem)
             return
         self._cut_for, self.cut = made
-        self.result, self.pieces = result
+        self.result, self.pieces, self.partner = result
         self._result_number = number
         self.result_ready.emit()

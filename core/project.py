@@ -17,7 +17,15 @@ from core.prompts import BACKGROUND_CHOICES, BACKGROUND_COLOURS, PromptType, Wor
 PROJECT_FILE = "project.json"
 FILE_VERSION = 1
 MAX_SIZE = 4096
-ASSET_TYPES: tuple[str, ...] = ("icon", "tile", "frame", "sprite")
+ASSET_TYPES: tuple[str, ...] = (
+    "icon",
+    "tile",
+    "frame",
+    "button",
+    "bar",
+    "sprite",
+)
+STRETCHABLE = ("frame", "button", "bar")  # drawn at any size by the game
 Size = tuple[int, int]
 
 _RESERVED_NAMES = {"con", "prn", "aux", "nul"} | {
@@ -54,22 +62,28 @@ PRESETS: tuple[Preset, ...] = (
 
 def default_asset_sizes(base_unit: int) -> dict[str, Size]:
     """Suggested output size for each asset type, in multiples of the base unit."""
-    multiples = {"icon": 1, "tile": 1, "frame": 4, "sprite": 2}
+    multiples = {
+        "icon": (1, 1),
+        "tile": (1, 1),
+        "frame": (4, 4),
+        "button": (4, 1.5),
+        "bar": (4, 1),
+        "sprite": (2, 2),
+    }
     return {
-        kind: (base_unit * multiple, base_unit * multiple)
-        for kind, multiple in multiples.items()
+        kind: (round(base_unit * wide), round(base_unit * tall))
+        for kind, (wide, tall) in multiples.items()
     }
 
 
 def is_usual_size(asset_type: str, size: Size, usual: Size) -> bool:
     """Whether an asset has its project's size for its type.
 
-    A frame keeps its own proportions, so it only has to fill one direction.
+    Stretchable types keep their own proportions, so they only have to fit in it.
     """
-    if asset_type != "frame":
+    if asset_type not in STRETCHABLE:
         return size == usual
-    fits = size[0] <= usual[0] and size[1] <= usual[1]
-    return fits and (size[0] == usual[0] or size[1] == usual[1])
+    return size[0] <= usual[0] and size[1] <= usual[1]
 
 
 @dataclass
