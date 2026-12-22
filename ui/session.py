@@ -21,6 +21,7 @@ from core.steps import (
     finish,
     share_layout,
 )
+from core.terrain import Stopped
 
 PREVIEW_DELAY_MS = 50
 
@@ -83,6 +84,11 @@ class ImageSession(QObject):
     def start(self) -> Steps:
         """The steps this image began with, which Reset returns to."""
         return self._start
+
+    @property
+    def is_working(self) -> bool:
+        """Whether a newer result is on its way."""
+        return self.source is not None and self._result_number != self._latest
 
     @property
     def can_undo(self) -> bool:
@@ -221,13 +227,17 @@ class ImageSession(QObject):
                 shared = share_layout(cuts, related.index, steps, spec)
             if related.extra:
                 shared = Shared(extra=self._cut_extra(related))
-            pieces = finish(cut, steps, spec, shared)
+            pieces = finish(
+                cut, steps, spec, shared, stop=lambda: number != self._latest
+            )
             partner = self._finish_partner(related)
             if steps.sheet.enabled:
                 picture = contact_sheet(pieces, steps.sheet.columns)
             else:
                 picture = pieces[0].pixels
             result = (picture, pieces, partner)
+        except Stopped:
+            pass  # newer settings are waiting
         except Exception as error:  # noqa: BLE001 - shown to the user instead
             problem = f"{type(error).__name__}: {error}"
         self._finished.emit(number, (key, cut), result, problem)

@@ -117,6 +117,8 @@ PAINTED_SHARPEN = 35  # brings back what shrinking to about 64 px softens
 def _dropped_files(mime: QMimeData) -> list[Path]:
     return [Path(url.toLocalFile()) for url in mime.urls() if url.isLocalFile()]
 
+WORKING = "Making the platform pieces. With many pictures this takes a few seconds."
+
 
 class MainWindow(QMainWindow):
     """Canvas in the middle, with dockable panels around it."""
@@ -129,6 +131,13 @@ class MainWindow(QMainWindow):
         self.project: Project | None = None
         self._work = Work()
         self._sources: dict[str, tuple[int, np.ndarray]] = {}  # pictures of one set
+        self._slow_timer = QTimer(self)  # says so when platform pieces take a while
+        self._slow_timer.setSingleShot(True)
+        self._slow_timer.setInterval(700)
+        self._slow_timer.timeout.connect(
+            lambda: self.session.is_working
+            and self.statusBar().showMessage(WORKING, 30000)
+        )
         self._extra: tuple[str, ...] = ()  # pictures the open platform also uses
         self.session = ImageSession(self)
         self._unsaved = False
@@ -311,6 +320,7 @@ class MainWindow(QMainWindow):
         )
         self.tile_panel.test_requested.connect(self._open_tile_test)
         self.tile_panel.pictures_wanted.connect(self._list_pictures)
+        self.tile_panel.picture_of = lambda name: self.image_strip.thumbnail(name)
         self.canvas.guides_moved.connect(self._guides_moved)
         self.canvas.guide_released.connect(self._guide_released)
         self.canvas.image_clicked.connect(panel.image_clicked)
@@ -318,7 +328,8 @@ class MainWindow(QMainWindow):
         session.steps_changed.connect(self._steps_changed)
         session.result_ready.connect(self._result_ready)
         session.failed.connect(
-            lambda problem: self.statusBar().showMessage(
+            lambda problem: self._slow_timer.stop()
+            or self.statusBar().showMessage(
                 f"The preview couldn't be updated ({problem})."
             )
         )
@@ -519,6 +530,8 @@ class MainWindow(QMainWindow):
                 )
         if self.session.spec.is_terrain and steps.tile.extra != self._extra:
             self._relate_platforms()  # such as after an undo
+        if self.session.spec.is_terrain and self.session.source is not None:
+            self._slow_timer.start()
         self._show_cells()
         self._undo_action.setEnabled(self.session.can_undo)
         self._redo_action.setEnabled(self.session.can_redo)
@@ -552,6 +565,9 @@ class MainWindow(QMainWindow):
             self._save_soon()
 
     def _result_ready(self) -> None:
+        self._slow_timer.stop()
+        if self.statusBar().currentMessage() == WORKING:
+            self.statusBar().clearMessage()
         self._show_pixels()
         self.true_size.show_asset(self._in_game())
         self.sheet_panel.show_pieces(self.session.pieces)
@@ -769,7 +785,15 @@ class MainWindow(QMainWindow):
         """Offer the project's other pictures as extra platform pieces."""
         if self.project is not None:
             names = [path.name for path in list_images(self.project.input_folder)]
-            self.tile_panel.list_pictures([n for n in names if n != self._image_name])
+            self.tile_panel.list_pictures([n for n in names if self._may_be_extra(n)])
+
+    def _may_be_extra(self, name: str) -> bool:
+        """Leave out the open image, and pictures known to be something else."""
+        record = self._record_for(name)
+        other = record.asset_type != "terrain"
+        return name != self._image_name and not (
+            other and (record.exported_ids or record.asset_type in KINDS)
+        )
 
     def _describe_set(self, members: dict[str, list[str]], record: ImageRecord) -> str:
         have = ", ".join(members)

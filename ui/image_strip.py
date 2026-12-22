@@ -200,6 +200,13 @@ class ImageStrip(QScrollArea):
         item.setIcon(self._icon(item))
         item.setSelected(name == current)
 
+    def thumbnail(self, name: str) -> QIcon:
+        """The small version of an image, or a blank one until it has loaded."""
+        for key, picture in self._pictures.items():
+            if Path(key[0]).name == name:
+                return QIcon(picture)
+        return QIcon(self._blank())
+
     def _show_headings(self, waiting: int, done: int) -> None:
         self.to_do_label.setText(
             f"<b>To do ({waiting})</b>" if waiting else "<b>To do</b>: nothing left"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -197,13 +198,18 @@ def with_shared(steps: Steps, others: Steps) -> Steps:
 
 
 def finish(
-    cut: np.ndarray, steps: Steps, spec: OutputSpec, shared: Shared | None = None
+    cut: np.ndarray,
+    steps: Steps,
+    spec: OutputSpec,
+    shared: Shared | None = None,
+    stop: Callable[[], bool] = lambda: False,
 ) -> list[Piece]:
     """Run the remaining tools on the result of ``cut_out``.
 
     Gives one piece, or one per cell if the image is a sheet to split. Platform
     pieces come as one picture. If they weren't found, it is the cut-out image and
-    has no ``terrain``.
+    has no ``terrain``. They can take a while, so ``stop`` is asked whether to give
+    up, which raises ``Stopped``.
     """
     if spec.is_terrain:
         terrain = finish_terrain(
@@ -213,6 +219,7 @@ def finish(
             spec,
             steps.tile.versions,
             shared.extra if shared else (),
+            stop,
         )
         return [Piece(terrain.pixels if terrain else cut, terrain=terrain)]
     pieces = split_sheet(cut, steps.sheet) if steps.sheet.enabled else [Piece(cut)]

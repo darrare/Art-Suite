@@ -15,6 +15,7 @@ from core.outline import OutlineSettings, add_outline
 from core.pixels import Grid, find_grid
 
 Size = tuple[int, int]
+Box = tuple[int, int, int, int]  # left, top, right, bottom
 
 VISIBLE_ALPHA = 8  # fainter than this counts as empty when trimming
 SAMPLES = 6  # each pixel-art block is judged from up to this many samples a side
@@ -278,12 +279,39 @@ def _resize_smooth(
         min(max(round(width * scale), 1), room_x),
         min(max(round(height * scale), 1), room_y),
     )
-    part = rgba[top:bottom, left:right].astype(np.float32)
+    result = _shrink(rgba[top:bottom, left:right], target)
+    return _place(result, size, margin, settings.align, tight)
+
+
+def resize_part(rgba: np.ndarray, size: Size, part: Box) -> np.ndarray:
+    """What resizing all of ``rgba`` to ``size`` gives in one part of the result.
+
+    ``part`` is the left, top, right and bottom of it, in pixels of the result.
+    """
+    height, width = rgba.shape[:2]
+    across, down = width / size[0], height / size[1]
+    box = (part[0] * across, part[1] * down, part[2] * across, part[3] * down)
+    reach_x, reach_y = (int(3 * max(scale, 1)) + 2 for scale in (across, down))
+    left, top = max(int(box[0]) - reach_x, 0), max(int(box[1]) - reach_y, 0)
+    needed = rgba[top : int(box[3]) + reach_y + 1, left : int(box[2]) + reach_x + 1]
+    inside = (
+        box[0] - left,
+        box[1] - top,
+        min(box[2] - left, needed.shape[1]),
+        min(box[3] - top, needed.shape[0]),
+    )
+    return _shrink(needed, (part[2] - part[0], part[3] - part[1]), inside)
+
+
+def _shrink(
+    rgba: np.ndarray, target: Size, box: tuple[float, float, float, float] | None = None
+) -> np.ndarray:
+    part = rgba.astype(np.float32)
     alpha = part[..., 3] / 255
     # Multiplying by alpha first stops hidden colours leaking into the edges.
     planes = [part[..., channel] * alpha for channel in range(3)] + [alpha]
     shrunk = [
-        np.array(Image.fromarray(plane).resize(target, Image.Resampling.LANCZOS))
+        np.array(Image.fromarray(plane).resize(target, Image.Resampling.LANCZOS, box))
         for plane in planes
     ]
     cover = np.clip(shrunk[3], 0, 1)
@@ -293,7 +321,7 @@ def _resize_smooth(
     result[..., :3] = np.clip(np.rint(colour), 0, 255)
     result[..., 3] = np.rint(cover * 255)
     result[cover == 0] = 0
-    return _place(result, size, margin, settings.align, tight)
+    return result
 
 
 def _resize_pixel_art(

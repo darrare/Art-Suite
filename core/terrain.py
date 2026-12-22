@@ -12,8 +12,12 @@ so any version of a piece fits next to any version of another.
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from hashlib import blake2b
+from threading import Lock
 
 import cv2
 import numpy as np
@@ -37,7 +41,9 @@ KINDS_PER_SIDE = 4
 INSET = 4  # source pixels to drop where pieces were cut off, as those edges are soft
 
 WORKERS = 4  # pieces to finish at the same time
-MAX_VERSIONS = 6
+MAX_VERSIONS = 6  # from each picture
+MOST_LOOKS = 24  # from all pictures together
+MOST_PIXELS = 16384  # the tallest picture that Godot can show
 RIM = 3  # source pixels at each join that are the same in every version
 RIM_FADE = 0.18  # share of a tile over which a version's own art takes over
 # How to make versions from one picture: slide the art inside the repeating pieces, by
@@ -65,6 +71,43 @@ SHEET_COLUMNS, SHEET_ROWS = TERRAIN_SHEET
 
 Box = tuple[int, int, int, int]
 Cells = list[list[np.ndarray]]  # by row, then column
+Tiles = list[np.ndarray]  # one finished version, in the order of ``LAYOUT``
+
+
+class Stopped(Exception):
+    """The caller no longer needs the result."""
+
+
+class _Finished:
+    """Remembers finished versions, so that adding a picture only makes the new ones."""
+
+    MOST_BYTES = 200_000_000
+
+    def __init__(self) -> None:
+        self._tiles: OrderedDict[object, Tiles] = OrderedDict()
+        self._bytes = 0
+        self._lock = Lock()
+
+    def get(self, key: object) -> Tiles | None:
+        """The version made from exactly this, if it is still remembered."""
+        with self._lock:
+            if key in self._tiles:
+                self._tiles.move_to_end(key)
+            return self._tiles.get(key)
+
+    def keep(self, key: object, tiles: Tiles) -> None:
+        """Remember a version, and forget the ones not used for longest."""
+        with self._lock:
+            if key in self._tiles:
+                return
+            self._tiles[key] = tiles
+            self._bytes += sum(tile.nbytes for tile in tiles)
+            while self._bytes > self.MOST_BYTES and len(self._tiles) > 1:
+                _, old = self._tiles.popitem(last=False)
+                self._bytes -= sum(tile.nbytes for tile in old)
+
+
+_finished = _Finished()
 
 
 @dataclass(frozen=True, eq=False)
@@ -148,55 +191,96 @@ def finish_terrain(
     spec: OutputSpec,
     versions: int = 1,
     extra: tuple[tuple[str, np.ndarray | None], ...] = (),
+    stop: Callable[[], bool] = lambda: False,
 ) -> Terrain | None:
     """Make the whole set from a cut-out picture, or None if it isn't nine pieces.
 
     ``join`` is 0-100, as for tiles. The size asked for is that of one tile.
     ``extra`` holds other cut-out pictures of the same platform by name, or None for
-    a missing one. Each gives at least one version.
+    a missing one. Every picture gives ``versions`` versions, up to ``most_looks`` in
+    all. ``stop`` is asked now and then whether to give up.
+
+    Raises:
+        Stopped: if ``stop`` said so.
     """
     size = output_size(resize, spec, spec.size)
     shape = size[0] / size[1]
-    cells = make_cells(rgba, join, shape)
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        cells, *others = pool.map(
+            lambda art: None if art is None else make_cells(art, join, shape),
+            [rgba, *(picture for _, picture in extra)],
+        )
     if cells is None:
         return None
     sources, unused = [cells], []
-    for name, picture in extra:
-        other = None if picture is None else make_cells(picture, join, shape)
+    for (name, _), other in zip(extra, others, strict=True):
         if other is None:
             unused.append(name)
         else:
             sources.append(_like(cells, other))
-    count = min(max(versions, len(sources)), MAX_VERSIONS)
-    looks = [_change(source, *how) for how in CHANGES for source in sources][:count]
+    wanted = [(source, how) for how in CHANGES[:versions] for source in sources]
+    wanted = wanted[: most_looks(size)]  # every picture as it is comes first
+    count = len(wanted)
     # Colours are limited once for the whole set, or neighbours would differ.
     plain = replace(resize, enabled=True, size=size, pixels=False, colour_limit=0)
     free = replace(spec, colours=(), max_colours=None)
     width, height = size
     pixels = np.zeros((height * SHEET_ROWS * count, width * SHEET_COLUMNS, 4), np.uint8)
 
-    def make(around: Around) -> list[np.ndarray]:
-        """One piece in every version."""
-        first = _piece(cells, around)
-        pieces = [first] + [
-            _with_rim(first, _piece(look, around), around) for look in looks[1:]
-        ]
-        return [
-            finish_middle(
-                _surrounded(cells, around, piece), (3, 3), size, plain, free
-            )
-            for piece in pieces
-        ]
-
+    main = _fingerprint(cells)
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        finished = list(pool.map(make, LAYOUT))
-    for (column, row), made in zip(LAYOUT.values(), finished, strict=True):
-        for version, done in enumerate(made):
-            y, x = (row + version * SHEET_ROWS) * height, column * width
-            pixels[y : y + height, x : x + width] = done
+
+        def run(work: Callable[[Around], np.ndarray]) -> Tiles:
+            def unless_stopped(around: Around) -> np.ndarray:
+                if stop():
+                    raise Stopped
+                return work(around)
+
+            return list(pool.map(unless_stopped, LAYOUT))
+
+        firsts: dict[Around, np.ndarray] = {}
+        for version, (source, how) in enumerate(wanted):
+            key = (main, _fingerprint(source), how, size, plain.sharpen, free)
+            tiles = _finished.get(key)
+            if tiles is None:
+                if not firsts:
+                    made = run(lambda around: _piece(cells, around))
+                    firsts = dict(zip(LAYOUT, made, strict=True))
+                look = None if version == 0 else _change(source, *how)
+
+                def make(
+                    around: Around,
+                    look: Cells | None = look,
+                    firsts: dict[Around, np.ndarray] = firsts,
+                ) -> np.ndarray:
+                    piece = firsts[around]
+                    if look is not None:
+                        piece = _with_rim(piece, _piece(look, around), around)
+                    field = _surrounded(cells, around, piece)
+                    return finish_middle(field, (3, 3), size, plain, free)
+
+                tiles = run(make)
+                _finished.keep(key, tiles)
+            for (column, row), done in zip(LAYOUT.values(), tiles, strict=True):
+                y, x = (row + version * SHEET_ROWS) * height, column * width
+                pixels[y : y + height, x : x + width] = done
     if is_pixel_art(resize, spec):
         pixels = make_crisp(pixels, resize, spec)
     return Terrain(pixels, size, _insets(pixels, size), count, tuple(unused))
+
+
+def most_looks(tile: Size) -> int:
+    """How many versions fit in one picture, for tiles of this size."""
+    return max(min(MOST_LOOKS, MOST_PIXELS // (tile[1] * SHEET_ROWS)), 1)
+
+
+def _fingerprint(cells: Cells) -> bytes:
+    """Something short that differs whenever any pixel does."""
+    digest = blake2b(digest_size=16)
+    for cell in (cell for row in cells for cell in row):
+        digest.update(repr(cell.shape).encode())
+        digest.update(np.ascontiguousarray(cell))
+    return digest.digest()
 
 
 def sample_ground() -> np.ndarray:
@@ -575,9 +659,15 @@ def _fade_in(
     result = inner.copy()
     result[:start] = outer[:start]
     at = slice(start, start + overlap)
+    # Only what is near enough to affect the blurring has to be looked at.
+    first = max(start - overlap, 0)
+    near = slice(first, start + 2 * overlap)
+    strip = slice(start - first, start - first + overlap)
     everything = slice(None)
-    leaving = split_layers(outer.transpose(1, 0, 2), overlap).crop(everything, at)
-    arriving = split_layers(inner.transpose(1, 0, 2), overlap).crop(everything, at)
+    leaving, arriving = (
+        split_layers(art[near].transpose(1, 0, 2), overlap).crop(everything, strip)
+        for art in (outer, inner)
+    )
     mixed = blend(leaving, arriving, quiet_path(leaving, arriving))
     result[at] = mixed.transpose(1, 0, 2)
     return _turn_back(result, side)

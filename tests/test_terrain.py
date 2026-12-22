@@ -8,10 +8,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import core.terrain as terrain_module
 from core.export import export_assets, load_manifest, save_manifest
 from core.handoff import package_files, update_package
 from core.project import PRESETS, Project, ProjectError, create_project
-from core.resize import OutputSpec, ResizeSettings
+from core.prompts import another_version_text
+from core.resize import OutputSpec, ResizeSettings, resize_part
 from core.steps import (
     ImageRecord,
     Shared,
@@ -31,11 +33,13 @@ from core.terrain import (
     CORNERS,
     LAYOUT,
     SIDES,
+    Stopped,
     Terrain,
     build_level,
     find_pieces,
     finish_terrain,
     ground_shape,
+    most_looks,
     sample_ground,
     simplify,
 )
@@ -193,7 +197,7 @@ def test_is_repeatable(terrain: Terrain) -> None:
 def varied() -> Terrain:
     other = drawing(noise=30)
     made = finish_terrain(
-        drawing(), 50, ON, SPEC, 4, (("b.png", other), ("gone.png", None))
+        drawing(), 50, ON, SPEC, 2, (("b.png", other), ("gone.png", None))
     )
     assert made is not None
     return made
@@ -228,10 +232,48 @@ def test_versions_fit_together_in_any_order(varied: Terrain) -> None:
             assert np.abs(edge[0] - edge[1]).max() <= 60
 
 
-def test_every_extra_picture_gives_a_version() -> None:
+@pytest.mark.parametrize(("versions", "total"), [(1, 3), (2, 6), (3, 9)])
+def test_every_picture_gives_as_many_versions(versions: int, total: int) -> None:
     extra = (("b", drawing(20)), ("c", drawing(25)))
-    made = finish_terrain(drawing(), 50, ON, SPEC, 1, extra)
-    assert made is not None and made.versions == 3
+    made = finish_terrain(drawing(), 50, ON, SPEC, versions, extra)
+    assert made is not None and made.versions == total
+
+
+def test_versions_stop_at_what_godot_can_show() -> None:
+    assert most_looks((64, 64)) == 24
+    assert most_looks((256, 256)) * 256 * 6 <= 16384
+    assert most_looks((4000, 4000)) == 1
+    extra = tuple((str(i), drawing(15 + i)) for i in range(5))
+    made = finish_terrain(drawing(), 50, ON, SPEC, 6, extra)
+    assert made is not None and made.versions == 24
+
+
+def test_remembered_versions_are_the_same_as_new_ones(varied: Terrain) -> None:
+    terrain_module._finished = terrain_module._Finished()
+    extra = (("b.png", drawing(noise=30)),)
+    made = finish_terrain(drawing(), 50, ON, SPEC, 2, extra)
+    assert made is not None and np.array_equal(made.pixels, varied.pixels)
+    other = finish_terrain(drawing(), 51, ON, SPEC, 2, extra)
+    assert other is not None and not np.array_equal(other.pixels, made.pixels)
+
+
+def test_resizing_one_part_matches_resizing_everything() -> None:
+    picture = np.random.default_rng(2).integers(0, 256, (150, 170, 4), np.uint8)
+    whole = resize_part(picture, (60, 48), (0, 0, 60, 48))
+    part = resize_part(picture, (60, 48), (20, 9, 41, 30))
+    solid = whole[9:30, 20:41, 3] > 60
+    gap = np.abs(whole[9:30, 20:41].astype(int) - part)
+    assert gap[solid].max() <= 2
+
+
+def test_can_be_stopped() -> None:
+    with pytest.raises(Stopped):
+        finish_terrain(drawing(noise=9), 50, ON, SPEC, stop=lambda: True)
+
+
+def test_prompt_for_another_picture_suits_any_platform() -> None:
+    text = another_version_text().lower()
+    assert not {"stone", "crack", "plant", "grass"} & set(re.findall(r"[a-z]+", text))
 
 
 def test_extra_pictures_are_remembered_but_not_passed_on(tmp_path: Path) -> None:

@@ -201,7 +201,8 @@ def another_version_text() -> str:
         "nine separate pieces in exactly the same places, at exactly the same size and "
         "with the same outlines. Keep the colours, lighting, painting style and plain "
         "background the same too. Only change the small details inside the pieces: "
-        "move, reshape or swap the stones, cracks, plants and blades of grass. The "
+        "move them, reshape them, or swap them for others that suit the same "
+        "material. Add nothing that would look out of place next to the original. The "
         "walkable surface stays at the same height, and the edges where pieces would "
         "meet stay cut straight. Add no other pieces, labels or lines."
     )

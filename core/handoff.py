@@ -519,7 +519,10 @@ def _versions_text(entries: Entries) -> list[str]:
         "Where the table lists several versions, every piece exists that many times "
         "with different details, and Godot picks one at random, so large areas don't "
         "look uniform. All versions fit together. For a level built by code that must "
-        "look the same every time, call `seed()` with a fixed number first."
+        "look the same every time, call `seed()` with a fixed number first. If a later "
+        "export has fewer versions, saved levels lose the tiles that used the missing "
+        "ones. To repair a level, run `set_cells_terrain_connect()` again on its "
+        "`get_used_cells()`."
     ]
 
 

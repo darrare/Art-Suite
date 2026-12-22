@@ -15,13 +15,17 @@ from core.resize import (
     Size,
     content_box,
     finish_asset,
+    is_pixel_art,
     output_size,
+    resize_part,
+    sharpen,
 )
 
 Region = tuple[float, float, float, float]
 
 MOST_JOIN = 0.4  # share of the picture used for blending at full strength
 LEAST_SIDE = 32  # pixels of the source that a tile needs at least
+NEAR = 8  # finished pixels around a tile that affect how it is sharpened
 FEATHER = 3.0  # pixels over which details change from one side of a cut to the other
 SHORTEST = 0.4  # share of the picture that a pattern found inside it must cover
 MUCH_BETTER = 0.6  # how closely a shorter repeat must match to be worth using
@@ -37,7 +41,8 @@ class TileSettings:
         join: 0-100, how much of the picture is used to blend the joins. 0 is off.
         region: the part of the picture to use, as left, top, right and bottom
             distances from its edges in shares of its size, or None for all of it.
-        versions: for platform pieces, how many versions of each piece to make.
+        versions: for platform pieces, how many versions of each piece to make from
+            each picture.
         extra: for platform pieces, file names of other pictures of the same
             platform, for versions with new details.
     """
@@ -115,6 +120,16 @@ def finish_middle(
     """
     across, down = copies
     whole = (size[0] * across, size[1] * down)
+    left, top = size[0] * (across // 2), size[1] * (down // 2)
+    if resize.enabled and not is_pixel_art(resize, spec):
+        # Nothing further away than this has any influence.
+        first_x, first_y = max(left - NEAR, 0), max(top - NEAR, 0)
+        last_x = min(left + size[0] + NEAR, whole[0])
+        last_y = min(top + size[1] + NEAR, whole[1])
+        near = resize_part(field, whole, (first_x, first_y, last_x, last_y))
+        near = sharpen(near, resize.sharpen)
+        x, y = left - first_x, top - first_y
+        return near[y : y + size[1], x : x + size[0]].copy()
     fit = Fit((0, 0, field.shape[1], field.shape[0]), whole)
     settings = replace(resize, size=whole, trim=False, margin=0, block=0.0)
     done = finish_asset(
@@ -123,7 +138,6 @@ def finish_middle(
         replace(spec, is_frame=False),
         fit=None if spec.pixel_art else fit,
     )
-    left, top = size[0] * (across // 2), size[1] * (down // 2)
     return done[top : top + size[1], left : left + size[0]].copy()
 
 

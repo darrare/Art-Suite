@@ -270,7 +270,7 @@ Done when: a platform drawn in Godot has the right corners and edges, and a char
 
 **Built.** In the Tile tab, with the work in `core/terrain.py`. Real Godot 4.8 picked the same piece as ArtSuite for every tile of a test level, and a falling box landed on the surface.
 
-Added after the first try: several versions of each piece (3 by default, up to 6), from which Godot picks at random, so large areas don't look like a grid. They come from the same picture, by sliding and mirroring the art inside each piece while keeping its edges. Other pictures of the same platform can be added for new details, and the Tile tab copies a Gemini prompt for one. Manifest addition: `terrain.versions`.
+Added after the first try: several versions of each piece, from which Godot picks at random, so large areas don't look like a grid. Each picture gives 1 to 6 (3 by default), by sliding and mirroring the art inside each piece while keeping its edges. Up to 11 other pictures of the same platform can be added for new details, with at most 24 versions in all. The Tile tab copies a Gemini prompt for one. Manifest addition: `terrain.versions`.
 
 Not included: slopes, and one kind of ground blending into another.
 
